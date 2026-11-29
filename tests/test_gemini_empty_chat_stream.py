@@ -76,7 +76,7 @@ def test_usage_only_empty_stream_retries_same_request_and_counts_both_attempts(s
                        {**chunk({}, "stop"), "usage": final_usage}])
     body, events, post, record, payload = stream([first, second])
     assert post.call_count == 2
-    assert all(call.kwargs["json"] == payload for call in post.call_args_list)
+    assert all(json.loads(call.kwargs["data"].decode("utf-8")) == payload for call in post.call_args_list)
     assert [event["id"] for event in events] == ["answer", "answer"]
     assert events[-1]["choices"][0]["finish_reason"] == "stop"
     assert "data: [DONE]" in body

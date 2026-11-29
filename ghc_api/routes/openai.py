@@ -1696,8 +1696,8 @@ def chat_completions():
         if not via_responses and "reasoning_effort" in payload:
             payload["reasoning_effort"] = _model_reasoning_effort(translated_model, payload["reasoning_effort"])
 
-        request_body = json.dumps(payload)
-        request_size = len(request_body)
+        request_body = _compact_json_dumps(payload)
+        request_size = len(request_body.encode("utf-8"))
 
         if via_responses:
             return chat_completions_via_responses(
@@ -1716,10 +1716,10 @@ def chat_completions():
         last_connection_error = None
         for conn_attempt in range(connection_retries + 1):
             try:
-                response = requests.post(
-                    f"{get_copilot_base_url()}/chat/completions",
+                response = _post_chat_completions(
                     headers=headers,
-                    json=payload,
+                    payload=payload,
+                    stream=False,
                     timeout=state.upstream_read_timeout,
                 )
                 last_connection_error = None
@@ -1791,7 +1791,8 @@ def chat_completions():
                 "duration": duration,
                 "user_id": user_id,
             })
-            return Response(response.text, status=response.status_code, mimetype="application/json")
+            _, _, content_type = _read_upstream_error_response(response)
+            return Response(response.text, status=response.status_code, content_type=content_type)
 
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1818,6 +1819,32 @@ def _is_empty_gemini_chat_chunk(chunk: Dict) -> bool:
         if delta.get("role") not in (None, "assistant"):
             return False
     return True
+
+
+def _compact_json_dumps(payload: Dict) -> str:
+    """Serialize JSON compactly in UTF-8 without ASCII-escaping non-ASCII text.
+
+    Copilot enforces a strict 5 MiB (5,242,880-byte) request body limit on
+    ``/chat/completions``. Using ``requests.post(..., json=payload)`` defaults to
+    ``ensure_ascii=True`` with spaces after separators, which doubles the byte
+    size of CJK/non-ASCII characters and can push large prompts over the limit.
+    """
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _post_chat_completions(headers: Dict, payload: Dict, stream: bool, timeout: float):
+    """POST a compact UTF-8 JSON body to Copilot's ``/chat/completions``."""
+    post_headers = dict(headers)
+    if not any(k.lower() == "content-type" for k in post_headers):
+        post_headers["Content-Type"] = "application/json"
+    body = _compact_json_dumps(payload).encode("utf-8")
+    return requests.post(
+        f"{get_copilot_base_url()}/chat/completions",
+        headers=post_headers,
+        data=body,
+        stream=stream,
+        timeout=timeout,
+    )
 
 
 def _read_upstream_error_response(response) -> tuple:
@@ -1873,10 +1900,9 @@ def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
     # with their real status code and body rather than an empty 200 SSE stream.
     cache.update_request_state(request_id, cache.STATE_SENDING)
     try:
-        initial_response = requests.post(
-            f"{get_copilot_base_url()}/chat/completions",
+        initial_response = _post_chat_completions(
             headers=headers,
-            json=payload,
+            payload=payload,
             stream=True,
             timeout=state.upstream_read_timeout,
         )
@@ -1950,10 +1976,9 @@ def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
                 if attempt == 0:
                     response = initial_response
                 else:
-                    response = requests.post(
-                        f"{get_copilot_base_url()}/chat/completions",
+                    response = _post_chat_completions(
                         headers=headers,
-                        json=payload,
+                        payload=payload,
                         stream=True,
                         timeout=state.upstream_read_timeout,
                     )

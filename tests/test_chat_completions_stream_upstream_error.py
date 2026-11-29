@@ -167,3 +167,58 @@ def test_streaming_chat_completions_gemini_retry_upstream_http_error_emits_sse_e
     assert record["status_code"] == 429
     assert record["response_body"] == {"error": {"message": "Too many requests", "code": "rate_limit"}}
     assert (record["input_tokens"], record["cache_read_input_tokens"], record["output_tokens"]) == (20, 80, 20)
+
+
+def test_chat_completions_posts_compact_utf8_json_without_ascii_escaping(chat_client):
+    client, cache = chat_client
+    cjk_text = "你好世界，这是一段中文测试文本。" * 20
+    payload = {
+        "model": "gemini-4-neon",
+        "messages": [{"role": "user", "content": cjk_text}],
+        "stream": True,
+    }
+    ok_chunk = {
+        "id": "chatcmpl-1",
+        "model": "gemini-4-neon",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+    }
+    upstream = _FakeUpstreamResponse(200, chunks=[ok_chunk])
+
+    with mock.patch.object(openai.requests, "post", return_value=upstream) as post:
+        response = client.post("/v1/chat/completions", json=payload)
+
+    assert response.status_code == 200
+    assert post.call_count == 1
+    sent_kwargs = post.call_args.kwargs
+    assert "json" not in sent_kwargs
+    raw_body = sent_kwargs["data"]
+    assert isinstance(raw_body, bytes)
+    assert sent_kwargs["headers"]["Content-Type"] == "application/json"
+    # UTF-8 compact JSON must not \uXXXX-escape CJK characters and must be smaller than default json.dumps
+    assert b"\\u4f60" not in raw_body
+    assert "你好世界".encode("utf-8") in raw_body
+    assert len(raw_body) < len(json.dumps(payload).encode("utf-8"))
+    assert json.loads(raw_body.decode("utf-8")) == payload
+
+    record = _only_record(cache)
+    assert record["request_size"] == len(raw_body)
+
+
+def test_non_streaming_chat_completions_preserves_413_plain_text_content_type(chat_client):
+    client, _ = chat_client
+    upstream = _FakeUpstreamResponse(
+        413,
+        body="Request Entity Too Large\n",
+        headers={"Content-Type": "text/plain; charset=utf-8"},
+    )
+    upstream.ok = False
+
+    with mock.patch.object(openai.requests, "post", return_value=upstream):
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": False},
+        )
+
+    assert response.status_code == 413
+    assert response.content_type.startswith("text/plain")
+    assert response.get_data(as_text=True) == "Request Entity Too Large\n"
