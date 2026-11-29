@@ -1,11 +1,24 @@
+from pathlib import Path
+import re
 from setuptools import setup, find_packages
 
-with open("README.md", "r", encoding="utf-8") as fh:
+ROOT = Path(__file__).resolve().parent
+
+with (ROOT / "README.md").open("r", encoding="utf-8") as fh:
     long_description = fh.read()
+
+
+def read_version() -> str:
+    init_text = (ROOT / "ghc_api" / "__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', init_text, re.MULTILINE)
+    if not match:
+        raise RuntimeError("Unable to find __version__ in ghc_api/__init__.py")
+    return match.group(1)
+
 
 setup(
     name="ghc-api",
-    version="1.0.41",
+    version=read_version(),
     author="sxwxs",
     author_email="",
     description="GitHub Copilot API Proxy - A Flask application serving as a proxy server for GitHub Copilot API",
