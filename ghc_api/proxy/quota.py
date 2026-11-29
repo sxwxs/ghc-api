@@ -198,10 +198,13 @@ class QuotaManager:
             return now - account.last_fetch_at >= RETRY_INTERVAL_SECONDS
         return now - account.last_fetch_at >= account.quota.refresh_interval_seconds
 
-    def _run_fetch(self, account: _Account, quota: ProxyQuotaConfig) -> bool:
+    def _run_fetch(self, account: _Account) -> bool:
         with self._fetch_lock:
             now = self._now()
             with account.lock:
+                # Read the config only after winning the fetch lock: a caller
+                # that waited must not run a command replaced in the meantime.
+                quota = account.quota
                 account.fetch_in_progress = True
                 account.pre_fetch_batches = dict(account.batches)
                 account.last_fetch_at = now
@@ -314,7 +317,7 @@ class QuotaManager:
                     due = self._is_due(account, now)
 
             if due:
-                self._run_fetch(account, quota)
+                self._run_fetch(account)
 
     def _loop(self) -> None:
         while not self._stop_event.wait(TICK_SECONDS):
@@ -340,16 +343,13 @@ class QuotaManager:
             self._thread.join(timeout=2)
             self._thread = None
 
-    def refresh_now(self, name: str, quota: Optional[ProxyQuotaConfig] = None) -> bool:
+    def refresh_now(self, name: str) -> bool:
         """Run one fetch synchronously; used by tests and manual refreshes."""
         with self._lock:
             account = self._accounts.get(name)
         if account is None:
             return False
-        if quota is None:
-            with account.lock:
-                quota = account.quota
-        return self._run_fetch(account, quota)
+        return self._run_fetch(account)
 
     def refresh_profiles(self, profile_name: Optional[str] = None) -> None:
         """Synchronously fetch one profile, or all when ``profile_name`` is None.

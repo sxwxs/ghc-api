@@ -782,6 +782,35 @@ class QuotaManagerTest(unittest.TestCase):
         self.assertEqual(state_["calls"], 2)
         self.assertEqual(responses[0]["profiles"][0]["remaining"], 30.0)
 
+    def test_refresh_queued_on_lock_uses_config_installed_meanwhile(self):
+        # A refresh queued behind an in-flight fetch must run the command that
+        # is current when it gets the lock, not the one current when it queued.
+        self.write_config(make_config())
+        e = int(self.now + 3600)
+        self.seed([{"amount": 10, "expires_at": e}])
+        new_command = ("/path/to/new-command",)
+        with mock.patch("ghc_api.proxy.quota.subprocess.run",
+                        return_value=quota_output([{"amount": 5, "expires_at": e}])) as run:
+            self.manager._fetch_lock.acquire()  # stand-in for an in-flight fetch
+            manual = threading.Thread(target=self.manager.refresh_now, args=("demo",))
+            background = threading.Thread(target=self.manager._reconcile)
+            try:
+                manual.start()
+                manual.join(0.2)  # now queued on the fetch lock
+                self.write_config(make_config(command=list(new_command)), reset_ledgers=False)
+                background.start()  # installs the new config, then queues too
+                with self.manager._lock:
+                    account = self.manager._accounts["demo"]
+                for _ in range(500):
+                    if account.quota.command == new_command:
+                        break
+                    threading.Event().wait(0.01)
+            finally:
+                self.manager._fetch_lock.release()
+                manual.join(5)
+                background.join(5)
+        self.assertEqual([c.args[0] for c in run.call_args_list], [list(new_command)] * 2)
+
     def test_api_quota_unknown_profile_returns_404(self):
         self.write_config(make_config())
         self.seed([{"amount": 10, "expires_at": int(self.now + 3600)}])
