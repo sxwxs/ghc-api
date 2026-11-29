@@ -16,6 +16,7 @@ from flask import Blueprint, Response, g, jsonify, request, stream_with_context
 
 from ..api_helpers import (
     ensure_copilot_token,
+    get_model_max_prompt_images,
     get_copilot_base_url,
     get_copilot_headers,
     anthropic_responses_wire_profile,
@@ -63,7 +64,7 @@ from ..translator import (
     apply_system_prompt_filters,
     apply_tool_result_suffix_filter,
 )
-from ..utils import log_error_request, is_orphaned_tool_result_error, remove_orphaned_tool_results, extract_orphaned_tool_use_ids, log_tool_result_cleanup, log_connection_retry, get_client_ip
+from ..utils import log_error_request, is_orphaned_tool_result_error, remove_orphaned_tool_results, extract_orphaned_tool_use_ids, log_tool_result_cleanup, log_connection_retry, get_client_ip, trim_excess_anthropic_images
 from ..state import state
 from ..reasoning_carrier import strip_reasoning_carriers_from_messages_payload
 from ..web_search import has_web_search_tool, is_web_search_unsupported_error, apply_web_search_fallback
@@ -1001,6 +1002,19 @@ def anthropic_messages():
         return _anthropic_json_error(
             f"Model '{original_model}' is not a chat model. Use its advertised endpoints.", 400
         )
+
+    if getattr(state, "auto_trim_excess_prompt_images", False):
+        max_prompt_images = get_model_max_prompt_images(translated_model)
+        if max_prompt_images is not None:
+            anthropic_payload, trimmed_images = trim_excess_anthropic_images(
+                anthropic_payload, max_prompt_images
+            )
+            if trimmed_images > 0:
+                counters.incr("mod.excess_prompt_images_trimmed", trimmed_images)
+                print(
+                    f"[Anthropic API] Trimmed {trimmed_images} oldest image(s) for model "
+                    f"{translated_model} (limit: {max_prompt_images}) on request {request_id}"
+                )
 
     use_direct_api = supports_direct_anthropic_api(translated_model)
 

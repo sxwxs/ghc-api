@@ -189,6 +189,13 @@ responses_pre_header_grace: 0.5
 # request, so it is disabled by default.
 auto_remove_encrypted_content_on_parse_error: false
 
+# If true, when a request contains more images than the target model's advertised
+# vision.max_prompt_images limit (for example Gemini's 10-image limit on Copilot),
+# replace the oldest excess images with a short text placeholder while keeping the
+# newest images intact. Covers /v1/chat/completions, /v1/responses, and /v1/messages.
+# Lossy by design, so it is disabled by default.
+auto_trim_excess_prompt_images: false
+
 # Every finished request is appended, untruncated, to requests/YYYY-MM-DD.jl in the
 # ghc-api config folder. The dashboard reads request and response bodies from these
 # files. Daily files older than this many days are deleted; 0 keeps them forever.
