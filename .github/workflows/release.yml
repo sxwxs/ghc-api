@@ -21,6 +21,7 @@ concurrency:
 jobs:
   detect:
     name: Detect version change
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check.outputs.version }}
@@ -103,6 +104,7 @@ jobs:
         run: |
           python -m venv /tmp/wheel-smoke
           /tmp/wheel-smoke/bin/pip install dist/*.whl
+          cd /tmp
           installed_version="$(/tmp/wheel-smoke/bin/python -c 'import ghc_api; print(ghc_api.__version__)')"
           echo "Installed ghc_api version: ${installed_version}"
           test "${installed_version}" = "${EXPECTED_VERSION}"
