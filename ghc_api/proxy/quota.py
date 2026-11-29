@@ -142,6 +142,10 @@ class QuotaManager:
         self._accounts: Dict[str, _Account] = {}
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        # Serializes every fetch (startup, background, manual refresh): two
+        # fetches never overlap, and a manual refresh arriving mid-fetch waits
+        # and then fetches again, so it always returns post-request data.
+        self._fetch_lock = threading.Lock()
         # Replaceable in tests that need to advance time without sleeping.
         self._now: Callable[[], float] = time.time
 
@@ -195,47 +199,48 @@ class QuotaManager:
         return now - account.last_fetch_at >= account.quota.refresh_interval_seconds
 
     def _run_fetch(self, account: _Account, quota: ProxyQuotaConfig) -> bool:
-        now = self._now()
-        with account.lock:
-            account.fetch_in_progress = True
-            account.pre_fetch_batches = dict(account.batches)
-            account.last_fetch_at = now
+        with self._fetch_lock:
+            now = self._now()
+            with account.lock:
+                account.fetch_in_progress = True
+                account.pre_fetch_batches = dict(account.batches)
+                account.last_fetch_at = now
 
-        # The command runs WITHOUT holding the ledger lock, so requests are
-        # never slowed down by a slow quota command.
-        try:
-            ok, payload = _run_command(quota)
-        except Exception as exc:  # never leave fetch_in_progress stuck
-            ok, payload = False, f"quota command failed: {type(exc).__name__}"
+            # The command runs WITHOUT holding the ledger lock, so requests are
+            # never slowed down by a slow quota command.
+            try:
+                ok, payload = _run_command(quota)
+            except Exception as exc:  # never leave fetch_in_progress stuck
+                ok, payload = False, f"quota command failed: {type(exc).__name__}"
 
-        now = self._now()
-        with account.lock:
-            if not ok:
-                # A failed fetch means "no quota information": clear the ledger
-                # so restricted models are rejected until a later success.
-                account.batches = {}
-                account.had_failure = True
-                account.last_error = str(payload)
-                account.pre_fetch_batches = None
-            else:
-                # The ledger becomes the fetched data as-is. Requests still in
-                # flight are not re-deducted: the ledger is approximate between
-                # refreshes and min_remaining is the buffer (design section 7).
-                new_batches: Dict[int, float] = dict(payload)  # type: ignore[arg-type]
-                # Drop expired batches so calibration never compares them.
-                _prune_expired(new_batches, now)
-                if (account.initialized and not account.had_failure
-                        and account.pre_fetch_batches is not None):
-                    _prune_expired(account.pre_fetch_batches, now)
-                    self._calibrate(account, account.pre_fetch_batches, new_batches, now)
-                account.batches = new_batches
-                account.initialized = True
-                account.had_failure = False
-                account.last_success_at = now
-                account.last_error = None
-                account.pre_fetch_batches = None
-            account.fetch_in_progress = False
-        return ok
+            now = self._now()
+            with account.lock:
+                if not ok:
+                    # A failed fetch means "no quota information": clear the ledger
+                    # so restricted models are rejected until a later success.
+                    account.batches = {}
+                    account.had_failure = True
+                    account.last_error = str(payload)
+                    account.pre_fetch_batches = None
+                else:
+                    # The ledger becomes the fetched data as-is. Requests still in
+                    # flight are not re-deducted: the ledger is approximate between
+                    # refreshes and min_remaining is the buffer (design section 7).
+                    new_batches: Dict[int, float] = dict(payload)  # type: ignore[arg-type]
+                    # Drop expired batches so calibration never compares them.
+                    _prune_expired(new_batches, now)
+                    if (account.initialized and not account.had_failure
+                            and account.pre_fetch_batches is not None):
+                        _prune_expired(account.pre_fetch_batches, now)
+                        self._calibrate(account, account.pre_fetch_batches, new_batches, now)
+                    account.batches = new_batches
+                    account.initialized = True
+                    account.had_failure = False
+                    account.last_success_at = now
+                    account.last_error = None
+                    account.pre_fetch_batches = None
+                account.fetch_in_progress = False
+            return ok
 
     @staticmethod
     def _calibrate(
@@ -346,53 +351,16 @@ class QuotaManager:
                 quota = account.quota
         return self._run_fetch(account, quota)
 
-    def refresh_profiles(self, profile_name: Optional[str] = None) -> Tuple[List[str], bool]:
-        """Synchronously refresh one or all quota-enabled profiles.
+    def refresh_profiles(self, profile_name: Optional[str] = None) -> None:
+        """Synchronously fetch one profile, or all when ``profile_name`` is None.
 
-        Reconciles the account map against the latest proxy config (without
-        waiting for the background tick) so newly configured profiles can be
-        refreshed immediately. When ``profile_name`` is given and does not
-        exist as a quota-enabled profile, returns ``([], False)``.
+        Uses the ledgers the background reconcile already maintains; an unknown
+        name is a no-op. Success or failure shows up in ``api_snapshot()``.
         """
-        snapshot = self.registry.snapshot()
-        wanted = {
-            name: profile.quota
-            for name, profile in snapshot.profiles.items()
-            if profile.quota is not None
-        }
         with self._lock:
-            for existing in list(self._accounts):
-                if existing not in wanted:
-                    del self._accounts[existing]
-            for name, quota in wanted.items():
-                account = self._accounts.get(name)
-                if account is None:
-                    self._accounts[name] = _Account(name=name, quota=quota)
-                else:
-                    with account.lock:
-                        account.quota = quota
-
-        if profile_name is not None:
-            if profile_name not in wanted:
-                return [], False
-            targets = [profile_name]
-        else:
-            targets = list(wanted.keys())
-
-        refreshed: List[str] = []
-        for name in targets:
-            with self._lock:
-                account = self._accounts.get(name)
-            if account is None:
-                continue
-            with account.lock:
-                in_progress = account.fetch_in_progress
-                quota = account.quota
-            if in_progress:
-                continue
-            self._run_fetch(account, quota)
-            refreshed.append(name)
-        return refreshed, True
+            names = list(self._accounts) if profile_name is None else [profile_name]
+        for name in names:
+            self.refresh_now(name)
 
     # -- dashboard --------------------------------------------------------
 
