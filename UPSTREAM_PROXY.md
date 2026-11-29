@@ -226,8 +226,12 @@ by calibration.
   clears that profile's ledger and fetches immediately; deleting a profile
   drops its ledger. Changing `min_remaining` or `quota_cost` does not trigger a
   re-fetch.
-- Only one refresh runs per profile at a time, and the command never holds the
-  ledger lock, so requests are not slowed by it.
+- **Manual refresh**: `GET /api/quota?refresh=1` (see Dashboard) fetches on
+  demand; the result updates the ledger exactly like a scheduled refresh.
+- All refreshes (startup, background, manual) share one global lock, so only
+  one runs at a time. A manual refresh that arrives mid-fetch waits for it,
+  then fetches again, so it always returns data fetched after the request.
+  The command never holds the ledger lock, so requests are not slowed by it.
 
 When a refresh completes, the new ledger = fetched data (minus expired
 batches). Requests still in flight are not deducted again: the upstream may or
@@ -261,9 +265,20 @@ remaining points, `min_remaining`, each batch (amount, expiry, time left), last
 fetch / last success / last error, and the alert list. The dashboard shows a
 block for these values, hidden when no profile configures a quota.
 
+Optional query parameters (for external tools; the dashboard sends none):
+
+- `profile=<name>`: only this profile; 404 if unknown. Omitted or empty means
+  all profiles.
+- `refresh=1` (also `true` / `yes`): run the quota command synchronously
+  first — for `profile` only, or for every profile one by one. A failed fetch
+  is not an HTTP error: the response is still 200 and the caller checks
+  `last_error` / `last_success_at`.
+
 The endpoint contains numbers only — no credentials or command content. Like
 `/api/stats` and the other dashboard endpoints, it is not in `PROTECTED_PATHS`
-and needs no token when authentication is enabled.
+and needs no token when authentication is enabled. `refresh=1` shares the
+path, so it is unprotected too; when exposing the server, gate it in front
+(e.g. nginx) like the other admin endpoints.
 
 ### Limits
 

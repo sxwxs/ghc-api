@@ -535,9 +535,21 @@ def api_stats():
 def api_quota():
     """In-memory upstream quota ledgers and calibration alerts.
 
+    Query parameters:
+      - ``profile``: only this profile (404 if unknown). Empty means all.
+      - ``refresh``: when ``1``/``true``/``yes``, run the quota command(s)
+        synchronously first. A failed fetch is not an HTTP error: it shows up
+        as ``last_error`` in the returned data.
+
     Numeric-only payload: no credential or command content is exposed here.
     """
-    return jsonify(quota_manager.api_snapshot())
+    profile_name = (request.args.get("profile") or "").strip() or None
+    if (request.args.get("refresh") or "").strip().lower() in {"1", "true", "yes"}:
+        quota_manager.refresh_profiles(profile_name)
+    snapshot = quota_manager.api_snapshot(profile_name)
+    if profile_name is not None and not snapshot["profiles"]:
+        return jsonify({"error": f"Quota profile '{profile_name}' not found"}), 404
+    return jsonify(snapshot)
 
 
 @dashboard_bp.route("/api/live-stats", methods=["GET"])

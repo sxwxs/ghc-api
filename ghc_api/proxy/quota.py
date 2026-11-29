@@ -142,6 +142,10 @@ class QuotaManager:
         self._accounts: Dict[str, _Account] = {}
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        # Serializes every fetch (startup, background, manual refresh): two
+        # fetches never overlap, and a manual refresh arriving mid-fetch waits
+        # and then fetches again, so it always returns post-request data.
+        self._fetch_lock = threading.Lock()
         # Replaceable in tests that need to advance time without sleeping.
         self._now: Callable[[], float] = time.time
 
@@ -194,48 +198,52 @@ class QuotaManager:
             return now - account.last_fetch_at >= RETRY_INTERVAL_SECONDS
         return now - account.last_fetch_at >= account.quota.refresh_interval_seconds
 
-    def _run_fetch(self, account: _Account, quota: ProxyQuotaConfig) -> bool:
-        now = self._now()
-        with account.lock:
-            account.fetch_in_progress = True
-            account.pre_fetch_batches = dict(account.batches)
-            account.last_fetch_at = now
+    def _run_fetch(self, account: _Account) -> bool:
+        with self._fetch_lock:
+            now = self._now()
+            with account.lock:
+                # Read the config only after winning the fetch lock: a caller
+                # that waited must not run a command replaced in the meantime.
+                quota = account.quota
+                account.fetch_in_progress = True
+                account.pre_fetch_batches = dict(account.batches)
+                account.last_fetch_at = now
 
-        # The command runs WITHOUT holding the ledger lock, so requests are
-        # never slowed down by a slow quota command.
-        try:
-            ok, payload = _run_command(quota)
-        except Exception as exc:  # never leave fetch_in_progress stuck
-            ok, payload = False, f"quota command failed: {type(exc).__name__}"
+            # The command runs WITHOUT holding the ledger lock, so requests are
+            # never slowed down by a slow quota command.
+            try:
+                ok, payload = _run_command(quota)
+            except Exception as exc:  # never leave fetch_in_progress stuck
+                ok, payload = False, f"quota command failed: {type(exc).__name__}"
 
-        now = self._now()
-        with account.lock:
-            if not ok:
-                # A failed fetch means "no quota information": clear the ledger
-                # so restricted models are rejected until a later success.
-                account.batches = {}
-                account.had_failure = True
-                account.last_error = str(payload)
-                account.pre_fetch_batches = None
-            else:
-                # The ledger becomes the fetched data as-is. Requests still in
-                # flight are not re-deducted: the ledger is approximate between
-                # refreshes and min_remaining is the buffer (design section 7).
-                new_batches: Dict[int, float] = dict(payload)  # type: ignore[arg-type]
-                # Drop expired batches so calibration never compares them.
-                _prune_expired(new_batches, now)
-                if (account.initialized and not account.had_failure
-                        and account.pre_fetch_batches is not None):
-                    _prune_expired(account.pre_fetch_batches, now)
-                    self._calibrate(account, account.pre_fetch_batches, new_batches, now)
-                account.batches = new_batches
-                account.initialized = True
-                account.had_failure = False
-                account.last_success_at = now
-                account.last_error = None
-                account.pre_fetch_batches = None
-            account.fetch_in_progress = False
-        return ok
+            now = self._now()
+            with account.lock:
+                if not ok:
+                    # A failed fetch means "no quota information": clear the ledger
+                    # so restricted models are rejected until a later success.
+                    account.batches = {}
+                    account.had_failure = True
+                    account.last_error = str(payload)
+                    account.pre_fetch_batches = None
+                else:
+                    # The ledger becomes the fetched data as-is. Requests still in
+                    # flight are not re-deducted: the ledger is approximate between
+                    # refreshes and min_remaining is the buffer (design section 7).
+                    new_batches: Dict[int, float] = dict(payload)  # type: ignore[arg-type]
+                    # Drop expired batches so calibration never compares them.
+                    _prune_expired(new_batches, now)
+                    if (account.initialized and not account.had_failure
+                            and account.pre_fetch_batches is not None):
+                        _prune_expired(account.pre_fetch_batches, now)
+                        self._calibrate(account, account.pre_fetch_batches, new_batches, now)
+                    account.batches = new_batches
+                    account.initialized = True
+                    account.had_failure = False
+                    account.last_success_at = now
+                    account.last_error = None
+                    account.pre_fetch_batches = None
+                account.fetch_in_progress = False
+            return ok
 
     @staticmethod
     def _calibrate(
@@ -309,7 +317,7 @@ class QuotaManager:
                     due = self._is_due(account, now)
 
             if due:
-                self._run_fetch(account, quota)
+                self._run_fetch(account)
 
     def _loop(self) -> None:
         while not self._stop_event.wait(TICK_SECONDS):
@@ -335,22 +343,34 @@ class QuotaManager:
             self._thread.join(timeout=2)
             self._thread = None
 
-    def refresh_now(self, name: str, quota: Optional[ProxyQuotaConfig] = None) -> bool:
+    def refresh_now(self, name: str) -> bool:
         """Run one fetch synchronously; used by tests and manual refreshes."""
         with self._lock:
             account = self._accounts.get(name)
         if account is None:
             return False
-        if quota is None:
-            with account.lock:
-                quota = account.quota
-        return self._run_fetch(account, quota)
+        return self._run_fetch(account)
+
+    def refresh_profiles(self, profile_name: Optional[str] = None) -> None:
+        """Synchronously fetch one profile, or all when ``profile_name`` is None.
+
+        Uses the ledgers the background reconcile already maintains; an unknown
+        name is a no-op. Success or failure shows up in ``api_snapshot()``.
+        """
+        with self._lock:
+            names = list(self._accounts) if profile_name is None else [profile_name]
+        for name in names:
+            self.refresh_now(name)
 
     # -- dashboard --------------------------------------------------------
 
-    def api_snapshot(self) -> Dict:
+    def api_snapshot(self, profile_name: Optional[str] = None) -> Dict:
         with self._lock:
-            accounts = list(self._accounts.values())
+            if profile_name is not None:
+                account = self._accounts.get(profile_name)
+                accounts = [account] if account is not None else []
+            else:
+                accounts = list(self._accounts.values())
         now = self._now()
         profiles = []
         for account in accounts:

@@ -675,6 +675,151 @@ class QuotaManagerTest(unittest.TestCase):
         with self.app.test_client() as client:
             self.assertEqual(client.get("/api/quota").status_code, 200)
 
+    def test_api_quota_live_refresh(self):
+        self.write_config(make_config())
+        e1 = int(self.now + 3600)
+        e2 = int(self.now + 86400)
+        self.seed([{"amount": 10, "expires_at": e1}])
+
+        # Cached read does not run the command.
+        with mock.patch("ghc_api.proxy.quota.subprocess.run") as run:
+            with self.app.test_client() as client:
+                resp = client.get("/api/quota?profile=demo")
+            self.assertEqual(resp.status_code, 200)
+            self.assertFalse(run.called)
+            self.assertEqual(resp.get_json()["profiles"][0]["remaining"], 10.0)
+
+        # GET /api/quota?refresh=1 runs the command synchronously and returns fresh batches.
+        with mock.patch(
+            "ghc_api.proxy.quota.subprocess.run",
+            return_value=quota_output([
+                {"amount": 50, "expires_at": e1},
+                {"amount": 250, "expires_at": e2},
+            ]),
+        ) as run:
+            with self.app.test_client() as client:
+                resp = client.get("/api/quota?profile=demo&refresh=1")
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(run.call_count, 1)
+            data = resp.get_json()
+            self.assertEqual(len(data["profiles"]), 1)
+            self.assertEqual(data["profiles"][0]["remaining"], 300.0)
+            self.assertEqual(len(data["profiles"][0]["batches"]), 2)
+
+        # A failed refresh is not an HTTP error: the caller reads last_error.
+        with mock.patch("ghc_api.proxy.quota.subprocess.run",
+                        return_value=mock.Mock(returncode=1, stdout="", stderr="boom")):
+            with self.app.test_client() as client:
+                resp = client.get("/api/quota?profile=demo&refresh=1")
+            self.assertEqual(resp.status_code, 200)
+            entry = resp.get_json()["profiles"][0]
+            self.assertEqual(entry["remaining"], 0.0)
+            self.assertIn("boom", entry["last_error"])
+
+    def test_api_quota_refresh_without_profile_refreshes_all(self):
+        config = make_config()
+        config["proxies"]["other"] = make_config(command=["/path/to/other"])["proxies"]["demo"]
+        self.write_config(config)
+        e = int(self.now + 3600)
+        self.seed([{"amount": 10, "expires_at": e}])
+        with mock.patch("ghc_api.proxy.quota.subprocess.run",
+                        return_value=quota_output([{"amount": 5, "expires_at": e}])) as run:
+            with self.app.test_client() as client:
+                client.get("/api/quota?profile=demo&refresh=1")
+                self.assertEqual([c.args[0] for c in run.call_args_list], [["/path/to/quota-command"]])
+                run.reset_mock()
+                data = client.get("/api/quota?refresh=1").get_json()
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(sorted(p["profile"] for p in data["profiles"]), ["demo", "other"])
+
+    def test_api_quota_refresh_waits_for_in_flight_fetch(self):
+        # All fetches share one lock: a refresh arriving mid-fetch waits, then
+        # fetches again, so it returns post-request data and never overlaps.
+        self.write_config(make_config())
+        e = int(self.now + 3600)
+        self.seed([{"amount": 10, "expires_at": e}])
+        started, release = threading.Event(), threading.Event()
+        guard = threading.Lock()
+        state_ = {"calls": 0, "active": 0, "peak": 0}
+
+        def fake_run(*args, **kwargs):
+            with guard:
+                state_["calls"] += 1
+                first = state_["calls"] == 1
+                state_["active"] += 1
+                state_["peak"] = max(state_["peak"], state_["active"])
+            try:
+                if first:
+                    started.set()
+                    release.wait(5)
+                    return quota_output([{"amount": 20, "expires_at": e}])
+                return quota_output([{"amount": 30, "expires_at": e}])
+            finally:
+                with guard:
+                    state_["active"] -= 1
+
+        responses = []
+
+        def manual_refresh():
+            with self.app.test_client() as client:
+                responses.append(client.get("/api/quota?profile=demo&refresh=1").get_json())
+
+        with mock.patch("ghc_api.proxy.quota.subprocess.run", side_effect=fake_run):
+            background = threading.Thread(target=self.manager.refresh_now, args=("demo",))
+            manual = threading.Thread(target=manual_refresh)
+            try:
+                background.start()
+                self.assertTrue(started.wait(5))
+                manual.start()
+                manual.join(0.2)
+                self.assertTrue(manual.is_alive())  # blocked behind the in-flight fetch
+            finally:
+                release.set()
+                background.join(5)
+                manual.join(5)
+
+        self.assertEqual(state_["peak"], 1)
+        self.assertEqual(state_["calls"], 2)
+        self.assertEqual(responses[0]["profiles"][0]["remaining"], 30.0)
+
+    def test_refresh_queued_on_lock_uses_config_installed_meanwhile(self):
+        # A refresh queued behind an in-flight fetch must run the command that
+        # is current when it gets the lock, not the one current when it queued.
+        self.write_config(make_config())
+        e = int(self.now + 3600)
+        self.seed([{"amount": 10, "expires_at": e}])
+        new_command = ("/path/to/new-command",)
+        with mock.patch("ghc_api.proxy.quota.subprocess.run",
+                        return_value=quota_output([{"amount": 5, "expires_at": e}])) as run:
+            self.manager._fetch_lock.acquire()  # stand-in for an in-flight fetch
+            manual = threading.Thread(target=self.manager.refresh_now, args=("demo",))
+            background = threading.Thread(target=self.manager._reconcile)
+            try:
+                manual.start()
+                manual.join(0.2)  # now queued on the fetch lock
+                self.write_config(make_config(command=list(new_command)), reset_ledgers=False)
+                background.start()  # installs the new config, then queues too
+                with self.manager._lock:
+                    account = self.manager._accounts["demo"]
+                for _ in range(500):
+                    if account.quota.command == new_command:
+                        break
+                    threading.Event().wait(0.01)
+            finally:
+                self.manager._fetch_lock.release()
+                manual.join(5)
+                background.join(5)
+        self.assertEqual([c.args[0] for c in run.call_args_list], [list(new_command)] * 2)
+
+    def test_api_quota_unknown_profile_returns_404(self):
+        self.write_config(make_config())
+        self.seed([{"amount": 10, "expires_at": int(self.now + 3600)}])
+        with mock.patch("ghc_api.proxy.quota.subprocess.run") as run:
+            with self.app.test_client() as client:
+                self.assertEqual(client.get("/api/quota?profile=nope").status_code, 404)
+                self.assertEqual(client.get("/api/quota?profile=nope&refresh=1").status_code, 404)
+            self.assertFalse(run.called)
+
 
 if __name__ == "__main__":
     unittest.main()
