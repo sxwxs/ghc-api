@@ -535,9 +535,47 @@ def api_stats():
 def api_quota():
     """In-memory upstream quota ledgers and calibration alerts.
 
+    Query parameters:
+      - ``profile``: optional profile name to filter/refresh a single profile.
+      - ``refresh``: when truthy (``1``, ``true``, ``yes``), synchronously runs
+        the configured quota command(s) before returning the snapshot so callers
+        can inspect live upstream quota rather than cached memory state.
+
     Numeric-only payload: no credential or command content is exposed here.
     """
-    return jsonify(quota_manager.api_snapshot())
+    profile_name = (request.args.get("profile") or "").strip() or None
+    refresh_raw = (request.args.get("refresh") or "").strip().lower()
+    wants_refresh = refresh_raw in {"1", "true", "yes"}
+    if wants_refresh:
+        _, found = quota_manager.refresh_profiles(profile_name)
+        if profile_name is not None and not found:
+            return jsonify({"error": f"Quota profile '{profile_name}' not found"}), 404
+    elif profile_name is not None:
+        snapshot = quota_manager.api_snapshot(profile_name)
+        if not snapshot["profiles"]:
+            return jsonify({"error": f"Quota profile '{profile_name}' not found"}), 404
+        return jsonify(snapshot)
+    return jsonify(quota_manager.api_snapshot(profile_name))
+
+
+@dashboard_bp.route("/api/quota/refresh", methods=["POST"])
+def api_quota_refresh():
+    """Synchronously refresh one or all upstream quota ledgers and return the live snapshot."""
+    payload = request.get_json(silent=True)
+    profile_name = None
+    if isinstance(payload, dict) and payload.get("profile") is not None:
+        if not isinstance(payload["profile"], str) or not payload["profile"].strip():
+            return jsonify({"error": "'profile' must be a non-empty string"}), 400
+        profile_name = payload["profile"].strip()
+    elif request.args.get("profile"):
+        profile_name = request.args.get("profile", "").strip() or None
+
+    refreshed, found = quota_manager.refresh_profiles(profile_name)
+    if profile_name is not None and not found:
+        return jsonify({"error": f"Quota profile '{profile_name}' not found"}), 404
+    snapshot = quota_manager.api_snapshot(profile_name)
+    snapshot["refreshed"] = refreshed
+    return jsonify(snapshot)
 
 
 @dashboard_bp.route("/api/live-stats", methods=["GET"])

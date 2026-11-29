@@ -671,9 +671,65 @@ class QuotaManagerTest(unittest.TestCase):
     def test_api_quota_is_not_auth_gated(self):
         # Same as /api/stats: the dashboard has no way to send a token.
         self.assertNotIn("/api/quota", PROTECTED_PATHS)
+        self.assertNotIn("/api/quota/refresh", PROTECTED_PATHS)
         state.enable_auth = True
         with self.app.test_client() as client:
             self.assertEqual(client.get("/api/quota").status_code, 200)
+            self.assertEqual(client.post("/api/quota/refresh").status_code, 200)
+
+    def test_api_quota_live_refresh_via_query_and_post(self):
+        self.write_config(make_config())
+        e1 = int(self.now + 3600)
+        e2 = int(self.now + 86400)
+        self.seed([{"amount": 10, "expires_at": e1}])
+
+        # Cached read does not run the command.
+        with mock.patch("ghc_api.proxy.quota.subprocess.run") as run:
+            with self.app.test_client() as client:
+                resp = client.get("/api/quota?profile=demo")
+            self.assertEqual(resp.status_code, 200)
+            self.assertFalse(run.called)
+            self.assertEqual(resp.get_json()["profiles"][0]["remaining"], 10.0)
+
+        # GET /api/quota?refresh=1 runs the command synchronously and returns fresh batches.
+        with mock.patch(
+            "ghc_api.proxy.quota.subprocess.run",
+            return_value=quota_output([
+                {"amount": 50, "expires_at": e1},
+                {"amount": 250, "expires_at": e2},
+            ]),
+        ) as run:
+            with self.app.test_client() as client:
+                resp = client.get("/api/quota?profile=demo&refresh=1")
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(run.call_count, 1)
+            data = resp.get_json()
+            self.assertEqual(len(data["profiles"]), 1)
+            self.assertEqual(data["profiles"][0]["remaining"], 300.0)
+            self.assertEqual(len(data["profiles"][0]["batches"]), 2)
+
+        # POST /api/quota/refresh also triggers a live refresh and reports refreshed profile names.
+        with mock.patch(
+            "ghc_api.proxy.quota.subprocess.run",
+            return_value=quota_output([{"amount": 250, "expires_at": e2}]),
+        ) as run:
+            with self.app.test_client() as client:
+                resp = client.post("/api/quota/refresh", json={"profile": "demo"})
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(run.call_count, 1)
+            data = resp.get_json()
+            self.assertEqual(data["refreshed"], ["demo"])
+            self.assertEqual(data["profiles"][0]["remaining"], 250.0)
+            self.assertEqual(data["profiles"][0]["batches"][0]["expires_at"], e2)
+
+    def test_api_quota_unknown_profile_returns_404(self):
+        self.write_config(make_config())
+        self.seed([{"amount": 10, "expires_at": int(self.now + 3600)}])
+        with self.app.test_client() as client:
+            self.assertEqual(client.get("/api/quota?profile=nope").status_code, 404)
+            self.assertEqual(client.get("/api/quota?profile=nope&refresh=1").status_code, 404)
+            self.assertEqual(client.post("/api/quota/refresh", json={"profile": "nope"}).status_code, 404)
+            self.assertEqual(client.post("/api/quota/refresh", json={"profile": ""}).status_code, 400)
 
 
 if __name__ == "__main__":

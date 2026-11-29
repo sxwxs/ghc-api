@@ -346,11 +346,63 @@ class QuotaManager:
                 quota = account.quota
         return self._run_fetch(account, quota)
 
+    def refresh_profiles(self, profile_name: Optional[str] = None) -> Tuple[List[str], bool]:
+        """Synchronously refresh one or all quota-enabled profiles.
+
+        Reconciles the account map against the latest proxy config (without
+        waiting for the background tick) so newly configured profiles can be
+        refreshed immediately. When ``profile_name`` is given and does not
+        exist as a quota-enabled profile, returns ``([], False)``.
+        """
+        snapshot = self.registry.snapshot()
+        wanted = {
+            name: profile.quota
+            for name, profile in snapshot.profiles.items()
+            if profile.quota is not None
+        }
+        with self._lock:
+            for existing in list(self._accounts):
+                if existing not in wanted:
+                    del self._accounts[existing]
+            for name, quota in wanted.items():
+                account = self._accounts.get(name)
+                if account is None:
+                    self._accounts[name] = _Account(name=name, quota=quota)
+                else:
+                    with account.lock:
+                        account.quota = quota
+
+        if profile_name is not None:
+            if profile_name not in wanted:
+                return [], False
+            targets = [profile_name]
+        else:
+            targets = list(wanted.keys())
+
+        refreshed: List[str] = []
+        for name in targets:
+            with self._lock:
+                account = self._accounts.get(name)
+            if account is None:
+                continue
+            with account.lock:
+                in_progress = account.fetch_in_progress
+                quota = account.quota
+            if in_progress:
+                continue
+            self._run_fetch(account, quota)
+            refreshed.append(name)
+        return refreshed, True
+
     # -- dashboard --------------------------------------------------------
 
-    def api_snapshot(self) -> Dict:
+    def api_snapshot(self, profile_name: Optional[str] = None) -> Dict:
         with self._lock:
-            accounts = list(self._accounts.values())
+            if profile_name is not None:
+                account = self._accounts.get(profile_name)
+                accounts = [account] if account is not None else []
+            else:
+                accounts = list(self._accounts.values())
         now = self._now()
         profiles = []
         for account in accounts:
