@@ -18,6 +18,7 @@ from flask import Blueprint, Response, g, jsonify, request, stream_with_context
 from ..api_helpers import (
     decisions_upstream_path,
     ensure_copilot_token,
+    get_model_max_prompt_images,
     get_copilot_base_url,
     get_copilot_headers,
     is_configured_chat_completions_support_added,
@@ -51,6 +52,8 @@ from ..utils import (
     log_connection_retry,
     log_error_request,
     remove_encrypted_content_items,
+    trim_excess_chat_images,
+    trim_excess_responses_images,
     responses_usage_counts,
 )
 from ..webiq import LEGACY_OPTION_MESSAGE, pop_legacy_option
@@ -1674,6 +1677,17 @@ def chat_completions():
                 "code": "webiq_search_options_removed",
             }}), 400
 
+        if getattr(state, "auto_trim_excess_prompt_images", False):
+            max_prompt_images = get_model_max_prompt_images(translated_model)
+            if max_prompt_images is not None:
+                payload, trimmed_images = trim_excess_chat_images(payload, max_prompt_images)
+                if trimmed_images > 0:
+                    counters.incr("mod.excess_prompt_images_trimmed", trimmed_images)
+                    print(
+                        f"[OpenAI API] Trimmed {trimmed_images} oldest image(s) for model "
+                        f"{translated_model} (limit: {max_prompt_images}) on request {request_id}"
+                    )
+
         # Check for vision content
         enable_vision = False
         for msg in payload.get("messages", []):
@@ -2190,6 +2204,17 @@ def responses():
         reasoning = payload.get("reasoning")
         if isinstance(reasoning, dict) and "effort" in reasoning:
             reasoning["effort"] = _model_reasoning_effort(translated_model, reasoning["effort"])
+
+        if getattr(state, "auto_trim_excess_prompt_images", False):
+            max_prompt_images = get_model_max_prompt_images(translated_model)
+            if max_prompt_images is not None:
+                payload, trimmed_images = trim_excess_responses_images(payload, max_prompt_images)
+                if trimmed_images > 0:
+                    counters.incr("mod.excess_prompt_images_trimmed", trimmed_images)
+                    print(
+                        f"[Responses API] Trimmed {trimmed_images} oldest image(s) for model "
+                        f"{translated_model} (limit: {max_prompt_images}) on request {request_id}"
+                    )
 
         # Check for vision content in input
         enable_vision = False

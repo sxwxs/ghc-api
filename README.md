@@ -235,6 +235,13 @@ auto_remove_encrypted_content_on_parse_error: false # If /v1/responses returns H
                               # because encrypted reasoning or tool output content cannot
                               # be decrypted, clean request.input and retry once.
                               # Lossy; see "Encrypted Content Recovery" below.
+
+# Trim oldest images above a model's max_prompt_images limit (disabled by default)
+auto_trim_excess_prompt_images: false # If a request carries more images than the target
+                              # model's advertised vision.max_prompt_images (e.g. 10 for
+                              # Gemini on Copilot), replace the oldest excess images with
+                              # a text placeholder so long multimodal sessions do not fail
+                              # with HTTP 400 "too many images". Lossy; opt-in.
 ```
 
 ### Anthropic Messages → Responses wire profiles

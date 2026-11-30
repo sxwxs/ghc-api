@@ -89,6 +89,11 @@ class State:
         # (see remove_encrypted_content_items),
         # so it is opt-in.
         self.auto_remove_encrypted_content_on_parse_error: bool = False
+        # When enabled, trim the oldest images from outgoing requests whenever a
+        # prompt exceeds the target model's advertised vision.max_prompt_images
+        # limit, replacing trimmed images with a short text placeholder.
+        # Lossy by design, so it is opt-in.
+        self.auto_trim_excess_prompt_images: bool = False
         # Days to keep requests/YYYY-MM-DD.jl; 0 keeps them forever.
         self.request_log_retention_days: int = 7
         self.disable_onedrive_access: bool = True

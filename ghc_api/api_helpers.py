@@ -371,6 +371,28 @@ def supports_direct_anthropic_api(model_id: str) -> bool:
     return advertises_anthropic_messages_api(model_id)
 
 
+def get_model_max_prompt_images(model_id: str) -> Optional[int]:
+    """Return the advertised ``capabilities.limits.vision.max_prompt_images`` for *model_id*."""
+    if not state.models or not state.models.get("data"):
+        return None
+    model = next((m for m in state.models["data"] if m.get("id") == model_id), None)
+    if not isinstance(model, dict):
+        return None
+    capabilities = model.get("capabilities")
+    if not isinstance(capabilities, dict):
+        return None
+    limits = capabilities.get("limits")
+    if not isinstance(limits, dict):
+        return None
+    vision = limits.get("vision")
+    if not isinstance(vision, dict):
+        return None
+    max_images = vision.get("max_prompt_images")
+    if isinstance(max_images, int) and not isinstance(max_images, bool) and max_images > 0:
+        return max_images
+    return None
+
+
 def supports_responses_api(model_id: str) -> bool:
     """Check if a model supports the OpenAI Responses API (/v1/responses).
 

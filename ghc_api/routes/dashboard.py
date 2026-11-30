@@ -71,6 +71,7 @@ def _runtime_config() -> Dict[str, Any]:
         "upstream_read_timeout": state.upstream_read_timeout,
         "sse_keepalive_interval": state.sse_keepalive_interval,
         "auto_remove_encrypted_content_on_parse_error": state.auto_remove_encrypted_content_on_parse_error,
+        "auto_trim_excess_prompt_images": state.auto_trim_excess_prompt_images,
         "request_log_retention_days": state.request_log_retention_days,
         "log_webiq_requests": state.log_webiq_requests,
         "log_anysearch_requests": state.log_anysearch_requests,
@@ -240,6 +241,7 @@ def api_runtime_config_update():
         "upstream_read_timeout",
         "sse_keepalive_interval",
         "auto_remove_encrypted_content_on_parse_error",
+        "auto_trim_excess_prompt_images",
         "request_log_retention_days",
         "log_webiq_requests",
         "log_anysearch_requests",
@@ -308,6 +310,11 @@ def api_runtime_config_update():
             if not isinstance(flag, bool):
                 raise ValueError("'auto_remove_encrypted_content_on_parse_error' must be a boolean")
             state.auto_remove_encrypted_content_on_parse_error = flag
+
+        if "auto_trim_excess_prompt_images" in payload:
+            state.auto_trim_excess_prompt_images = _validate_bool(
+                payload["auto_trim_excess_prompt_images"], "auto_trim_excess_prompt_images"
+            )
 
         if "request_log_retention_days" in payload:
             state.request_log_retention_days = validate_retention_days(
