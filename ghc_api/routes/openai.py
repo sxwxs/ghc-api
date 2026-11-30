@@ -1711,7 +1711,8 @@ def chat_completions():
             payload["reasoning_effort"] = _model_reasoning_effort(translated_model, payload["reasoning_effort"])
 
         request_body = _compact_json_dumps(payload)
-        request_size = len(request_body.encode("utf-8"))
+        # Encoded exactly as _post_chat_completions sends it.
+        request_size = len(request_body.encode("utf-8", errors="replace"))
 
         if via_responses:
             return chat_completions_via_responses(
@@ -1851,7 +1852,11 @@ def _post_chat_completions(headers: Dict, payload: Dict, stream: bool, timeout: 
     post_headers = dict(headers)
     if not any(k.lower() == "content-type" for k in post_headers):
         post_headers["Content-Type"] = "application/json"
-    body = _compact_json_dumps(payload).encode("utf-8")
+    # A lone UTF-16 surrogate (half an emoji, left behind when a client truncates
+    # text) has no UTF-8 encoding. Send it as "?" instead of failing: Copilot
+    # accepts such requests, and the surrogate stays in the conversation history,
+    # so raising here would fail every later turn of that conversation.
+    body = _compact_json_dumps(payload).encode("utf-8", errors="replace")
     return requests.post(
         f"{get_copilot_base_url()}/chat/completions",
         headers=post_headers,
@@ -1920,7 +1925,16 @@ def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
             stream=True,
             timeout=state.upstream_read_timeout,
         )
-    except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError) as e:
+        if initial_response.status_code >= 400:
+            # With stream=True the error body is still on the wire, so reading
+            # it can fail like the POST itself; both end as the same 504.
+            try:
+                error_text, parsed_body, content_type = _read_upstream_error_response(initial_response)
+            finally:
+                close = getattr(initial_response, "close", None)
+                if callable(close):
+                    close()
+    except requests.exceptions.RequestException as e:
         duration = round(time.time() - start_time, 2)
         print(f"[Stream] Upstream timeout/connection error for request {request_id}: {type(e).__name__}")
         error_body = {"error": f"Upstream connection error: {type(e).__name__}"}
@@ -1942,12 +1956,6 @@ def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
         return jsonify(error_body), 504
 
     if initial_response.status_code >= 400:
-        try:
-            error_text, parsed_body, content_type = _read_upstream_error_response(initial_response)
-        finally:
-            close = getattr(initial_response, "close", None)
-            if callable(close):
-                close()
         duration = round(time.time() - start_time, 2)
         log_error_request("/v1/chat/completions", payload, error_text, initial_response.status_code, client_ip)
         cache.complete_request(request_id, {
