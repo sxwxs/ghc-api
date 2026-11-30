@@ -130,6 +130,36 @@ def test_streaming_chat_completions_initial_connection_error_returns_504(chat_cl
     assert record["state"] == "error"
 
 
+def test_streaming_chat_completions_error_body_read_failure_returns_504(chat_client):
+    client, cache = chat_client
+
+    class _BrokenErrorBody(_FakeUpstreamResponse):
+        @property
+        def text(self):
+            raise requests.exceptions.ChunkedEncodingError("connection dropped mid-body")
+
+        @text.setter
+        def text(self, value):
+            pass
+
+    upstream = _BrokenErrorBody(413, headers={"Content-Type": "application/json"})
+
+    with mock.patch.object(openai.requests, "post", return_value=upstream):
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
+        )
+
+    assert response.status_code == 504
+    assert response.get_json() == {"error": "Upstream connection error: ChunkedEncodingError"}
+    assert upstream.closed
+
+    # The request must be finalized, not left in flight in the live view.
+    record = _only_record(cache)
+    assert record["status_code"] == 504
+    assert record["state"] == "error"
+
+
 def test_streaming_chat_completions_gemini_retry_upstream_http_error_emits_sse_error(chat_client):
     client, cache = chat_client
     empty_chunk = {
@@ -199,6 +229,28 @@ def test_chat_completions_posts_compact_utf8_json_without_ascii_escaping(chat_cl
     assert "你好世界".encode("utf-8") in raw_body
     assert len(raw_body) < len(json.dumps(payload).encode("utf-8"))
     assert json.loads(raw_body.decode("utf-8")) == payload
+
+    record = _only_record(cache)
+    assert record["request_size"] == len(raw_body)
+
+
+def test_chat_completions_sends_lone_surrogate_as_replacement(chat_client):
+    client, cache = chat_client
+    # A client that truncated an emoji mid-pair sends an unpaired high surrogate.
+    raw_request = b'{"model":"gemini-4-neon","stream":true,"messages":[{"role":"user","content":"cut \\ud83d"}]}'
+    ok_chunk = {
+        "id": "chatcmpl-1",
+        "model": "gemini-4-neon",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+    }
+    upstream = _FakeUpstreamResponse(200, chunks=[ok_chunk])
+
+    with mock.patch.object(openai.requests, "post", return_value=upstream) as post:
+        response = client.post("/v1/chat/completions", data=raw_request, content_type="application/json")
+
+    assert response.status_code == 200
+    raw_body = post.call_args.kwargs["data"]
+    assert json.loads(raw_body)["messages"][0]["content"] == "cut ?"
 
     record = _only_record(cache)
     assert record["request_size"] == len(raw_body)
