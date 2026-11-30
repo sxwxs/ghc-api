@@ -51,8 +51,10 @@ def read_setup_version() -> str:
         cwd=str(ROOT),
         capture_output=True,
         text=True,
-        check=True,
     )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise RuntimeError(f"setup.py --version failed (exit {proc.returncode}): {detail}")
     lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
     if not lines:
         raise ValueError("setup.py --version produced no output")
