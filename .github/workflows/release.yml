@@ -1,0 +1,176 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Publish current master version even if unchanged in the latest commit (skips targets already published)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    name: Detect version change
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+      should_release: ${{ steps.check.outputs.should_release }}
+      release_pypi: ${{ steps.check.outputs.release_pypi }}
+      release_github: ${{ steps.check.outputs.release_github }}
+      reason: ${{ steps.check.outputs.reason }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Check package version
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          FORCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+        run: |
+          python -m pip install --quiet setuptools
+          args=(--repo "${GITHUB_REPOSITORY}")
+          if [[ "${FORCE_RELEASE}" == "true" ]]; then
+            args+=(--force)
+          fi
+          python scripts/check_release.py "${args[@]}"
+
+      - name: Write summary
+        run: |
+          {
+            echo "### Release Detection"
+            echo "- **Version**: \`${{ steps.check.outputs.version }}\`"
+            echo "- **Tag**: \`${{ steps.check.outputs.tag }}\`"
+            echo "- **Should release**: \`${{ steps.check.outputs.should_release }}\`"
+            echo "- **Publish to PyPI**: \`${{ steps.check.outputs.release_pypi }}\`"
+            echo "- **Create GitHub Release**: \`${{ steps.check.outputs.release_github }}\`"
+            echo "- **Reason**: ${{ steps.check.outputs.reason }}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  build:
+    name: Test & build distributions
+    needs: detect
+    if: needs.detect.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies and build tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest build twine
+
+      - name: Run test suite
+        run: python -m pytest -q
+
+      - name: Build sdist and wheel
+        run: |
+          python -m build
+          twine check dist/*
+
+      - name: Smoke-test built wheel
+        env:
+          EXPECTED_VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          python -m venv /tmp/wheel-smoke
+          /tmp/wheel-smoke/bin/pip install dist/*.whl
+          cd /tmp
+          installed_version="$(/tmp/wheel-smoke/bin/python -c 'import ghc_api; print(ghc_api.__version__)')"
+          echo "Installed ghc_api version: ${installed_version}"
+          test "${installed_version}" = "${EXPECTED_VERSION}"
+          /tmp/wheel-smoke/bin/ghc-api --version
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-package-distributions
+          path: dist/
+          retention-days: 7
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [detect, build]
+    if: needs.detect.outputs.release_pypi == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/ghc-api/${{ needs.detect.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    name: Create GitHub Release
+    needs: [detect, build, publish-pypi]
+    if: >-
+      always() &&
+      needs.detect.outputs.release_github == 'true' &&
+      needs.build.result == 'success' &&
+      (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.detect.outputs.tag }}
+          VERSION: ${{ needs.detect.outputs.version }}
+          PRERELEASE: ${{ needs.detect.outputs.prerelease }}
+        run: |
+          args=(
+            release create "${TAG}"
+            dist/*
+            --repo "${GITHUB_REPOSITORY}"
+            --target "${GITHUB_SHA}"
+            --title "ghc-api ${TAG}"
+            --generate-notes
+          )
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"
