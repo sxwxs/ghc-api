@@ -1,3 +1,4 @@
+import json
 from unittest import mock
 
 import pytest
@@ -48,7 +49,9 @@ def test_nonstream_omits_service_tier_and_preserves_original(client, path, tier)
 
     assert response.status_code == 200, response.data
     expected = {key: value for key, value in payload.items() if key != "service_tier"}
-    assert openai.requests.post.call_args.kwargs["json"] == expected
+    sent_kwargs = openai.requests.post.call_args.kwargs
+    forwarded = sent_kwargs["json"] if "json" in sent_kwargs else json.loads(sent_kwargs["data"].decode("utf-8"))
+    assert forwarded == expected
     cached = openai.cache.add_request.call_args.args[1]
     assert cached["original_request_body"] == payload
     assert cached["request_body"] == expected

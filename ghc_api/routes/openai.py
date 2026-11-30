@@ -1696,8 +1696,8 @@ def chat_completions():
         if not via_responses and "reasoning_effort" in payload:
             payload["reasoning_effort"] = _model_reasoning_effort(translated_model, payload["reasoning_effort"])
 
-        request_body = json.dumps(payload)
-        request_size = len(request_body)
+        request_body = _compact_json_dumps(payload)
+        request_size = len(request_body.encode("utf-8"))
 
         if via_responses:
             return chat_completions_via_responses(
@@ -1716,10 +1716,10 @@ def chat_completions():
         last_connection_error = None
         for conn_attempt in range(connection_retries + 1):
             try:
-                response = requests.post(
-                    f"{get_copilot_base_url()}/chat/completions",
+                response = _post_chat_completions(
                     headers=headers,
-                    json=payload,
+                    payload=payload,
+                    stream=False,
                     timeout=state.upstream_read_timeout,
                 )
                 last_connection_error = None
@@ -1791,7 +1791,8 @@ def chat_completions():
                 "duration": duration,
                 "user_id": user_id,
             })
-            return Response(response.text, status=response.status_code, mimetype="application/json")
+            _, _, content_type = _read_upstream_error_response(response)
+            return Response(response.text, status=response.status_code, content_type=content_type)
 
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1820,6 +1821,58 @@ def _is_empty_gemini_chat_chunk(chunk: Dict) -> bool:
     return True
 
 
+def _compact_json_dumps(payload: Dict) -> str:
+    """Serialize JSON compactly in UTF-8 without ASCII-escaping non-ASCII text.
+
+    Copilot enforces a strict 5 MiB (5,242,880-byte) request body limit on
+    ``/chat/completions``. Using ``requests.post(..., json=payload)`` defaults to
+    ``ensure_ascii=True`` with spaces after separators, which doubles the byte
+    size of CJK/non-ASCII characters and can push large prompts over the limit.
+    """
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _post_chat_completions(headers: Dict, payload: Dict, stream: bool, timeout: float):
+    """POST a compact UTF-8 JSON body to Copilot's ``/chat/completions``."""
+    post_headers = dict(headers)
+    if not any(k.lower() == "content-type" for k in post_headers):
+        post_headers["Content-Type"] = "application/json"
+    body = _compact_json_dumps(payload).encode("utf-8")
+    return requests.post(
+        f"{get_copilot_base_url()}/chat/completions",
+        headers=post_headers,
+        data=body,
+        stream=stream,
+        timeout=timeout,
+    )
+
+
+def _read_upstream_error_response(response) -> tuple:
+    """Extract text, parsed body, and content-type from an upstream error response."""
+    text = getattr(response, "text", None)
+    if text is None:
+        raw_lines = []
+        iter_lines = getattr(response, "iter_lines", None)
+        if callable(iter_lines):
+            for line in iter_lines():
+                raw_lines.append(line.decode("utf-8", errors="replace") if isinstance(line, bytes) else str(line))
+        text = "\n".join(raw_lines)
+
+    parsed_body = text
+    if text:
+        try:
+            parsed_body = json.loads(text)
+        except Exception:
+            parsed_body = text
+
+    headers = getattr(response, "headers", None)
+    content_type = headers.get("Content-Type") if hasattr(headers, "get") else None
+    if not content_type:
+        content_type = "application/json" if isinstance(parsed_body, (dict, list)) else "text/plain; charset=utf-8"
+
+    return text, parsed_body, content_type
+
+
 def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
                             request_body: str, request_size: int, start_time: float,
                             original_model: str, translated_model: str,
@@ -1842,19 +1895,76 @@ def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
         "started_at": start_time,
     })
 
+    # Establish the initial upstream response before committing HTTP 200 SSE
+    # headers so upstream HTTP errors (e.g. 400, 413, 429, 5xx) are returned
+    # with their real status code and body rather than an empty 200 SSE stream.
+    cache.update_request_state(request_id, cache.STATE_SENDING)
+    try:
+        initial_response = _post_chat_completions(
+            headers=headers,
+            payload=payload,
+            stream=True,
+            timeout=state.upstream_read_timeout,
+        )
+    except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError) as e:
+        duration = round(time.time() - start_time, 2)
+        print(f"[Stream] Upstream timeout/connection error for request {request_id}: {type(e).__name__}")
+        error_body = {"error": f"Upstream connection error: {type(e).__name__}"}
+        cache.complete_request(request_id, {
+            "request_body": payload,
+            "response_body": error_body,
+            "model": original_model,
+            "translated_model": translated_model if translated_model != original_model else None,
+            "endpoint": "/v1/chat/completions",
+            "status_code": 504,
+            "request_size": request_size,
+            "response_size": len(json.dumps(error_body)),
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "duration": duration,
+            "user_id": user_id,
+        })
+        return jsonify(error_body), 504
+
+    if initial_response.status_code >= 400:
+        try:
+            error_text, parsed_body, content_type = _read_upstream_error_response(initial_response)
+        finally:
+            close = getattr(initial_response, "close", None)
+            if callable(close):
+                close()
+        duration = round(time.time() - start_time, 2)
+        log_error_request("/v1/chat/completions", payload, error_text, initial_response.status_code, client_ip)
+        cache.complete_request(request_id, {
+            "request_body": payload,
+            "response_body": parsed_body,
+            "model": original_model,
+            "translated_model": translated_model if translated_model != original_model else None,
+            "endpoint": "/v1/chat/completions",
+            "status_code": initial_response.status_code,
+            "request_size": request_size,
+            "response_size": len(error_text),
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "duration": duration,
+            "user_id": user_id,
+        })
+        return Response(error_text, status=initial_response.status_code, content_type=content_type)
+
     def generate() -> Generator[str, None, None]:
         response_chunks = []
         total_output_tokens = 0
         total_input_tokens = 0
         total_cache_read_input_tokens = 0
         error_occurred = False
-        status_code = 200
+        status_code = initial_response.status_code
         output_started = False
         tool_index_map = {}
         failed_input_tokens = failed_output_tokens = failed_cache_read_tokens = 0
 
         try:
-            cache.update_request_state(request_id, cache.STATE_SENDING)
             is_gemini = translated_model.lower().startswith("gemini-")
             # Copilot can terminate Gemini with a usage-only chunk and [DONE],
             # but neither output nor a finish reason. Buffer metadata until we
@@ -1863,14 +1973,38 @@ def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
 
             for attempt in range(max_empty_retries + 1):
                 total_input_tokens = total_output_tokens = total_cache_read_input_tokens = 0
-                response = requests.post(
-                    f"{get_copilot_base_url()}/chat/completions",
-                    headers=headers,
-                    json=payload,
-                    stream=True,
-                    timeout=state.upstream_read_timeout,
-                )
+                if attempt == 0:
+                    response = initial_response
+                else:
+                    response = _post_chat_completions(
+                        headers=headers,
+                        payload=payload,
+                        stream=True,
+                        timeout=state.upstream_read_timeout,
+                    )
                 status_code = response.status_code
+                if status_code >= 400:
+                    try:
+                        error_text, parsed_body, _ = _read_upstream_error_response(response)
+                    finally:
+                        close = getattr(response, "close", None)
+                        if callable(close):
+                            close()
+                    log_error_request("/v1/chat/completions", payload, error_text, status_code, client_ip)
+                    error_occurred = True
+                    error_payload = (
+                        parsed_body
+                        if isinstance(parsed_body, dict) and "error" in parsed_body
+                        else {"error": {
+                            "message": error_text or f"Upstream returned HTTP {status_code}",
+                            "type": "upstream_error",
+                            "code": f"http_{status_code}",
+                        }}
+                    )
+                    response_chunks = [error_payload]
+                    yield f"data: {json.dumps(error_payload)}\n\n"
+                    break
+
                 pending_chunks = []
                 buffering = is_gemini and response.status_code < 400
                 saw_usage = False

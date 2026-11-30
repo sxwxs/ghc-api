@@ -328,7 +328,9 @@ class GeminiResponsesTest(unittest.TestCase):
                     self.post.return_value = self.completion()
                     response = self.client.post(path, json={"model": MODEL, **body})
                     self.assertEqual(response.status_code, 200)
-                    self.assertEqual(self.post.call_args.kwargs["json"]["reasoning_effort"], expected)
+                    sent_kwargs = self.post.call_args.kwargs
+                    forwarded = sent_kwargs["json"] if "json" in sent_kwargs else json.loads(sent_kwargs["data"].decode("utf-8"))
+                    self.assertEqual(forwarded["reasoning_effort"], expected)
 
 
 if __name__ == "__main__":
