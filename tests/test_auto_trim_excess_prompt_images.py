@@ -210,7 +210,7 @@ def test_chat_completions_route_respects_auto_trim_flag(monkeypatch):
     with mock.patch.object(openai_route.requests, "post", return_value=_OkJsonResponse(completion)) as post:
         resp = client.post("/v1/chat/completions", json=body)
     assert resp.status_code == 200
-    forwarded_off = post.call_args.kwargs["json"]
+    forwarded_off = json.loads(post.call_args.kwargs["data"])
     assert sum(1 for p in forwarded_off["messages"][0]["content"] if p.get("type") == "image_url") == 3
 
     # Enabled -> trimmed to 2 newest images and counter incremented
@@ -219,7 +219,7 @@ def test_chat_completions_route_respects_auto_trim_flag(monkeypatch):
     with mock.patch.object(openai_route.requests, "post", return_value=_OkJsonResponse(completion)) as post:
         resp = client.post("/v1/chat/completions", json=body)
     assert resp.status_code == 200
-    forwarded_on = post.call_args.kwargs["json"]
+    forwarded_on = json.loads(post.call_args.kwargs["data"])
     content = forwarded_on["messages"][0]["content"]
     assert content[0]["type"] == "text"
     assert content[1:] == [_chat_image("i2"), _chat_image("i3")]

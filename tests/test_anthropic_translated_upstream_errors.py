@@ -1,0 +1,321 @@
+import json
+import time
+
+import pytest
+import requests
+from flask import Flask
+
+from ghc_api.cache import RequestCache
+from ghc_api.routes import anthropic
+from ghc_api.state import state
+
+
+def upstream_response(status, body):
+    response = requests.Response()
+    response.status_code = status
+    response._content = body.encode("utf-8")
+    response._content_consumed = True
+    response.headers["Content-Type"] = "application/json; charset=utf-8"
+    return response
+
+
+@pytest.fixture
+def translated(monkeypatch):
+    cache = RequestCache()
+    monkeypatch.setattr(anthropic, "cache", cache)
+    monkeypatch.setattr(anthropic, "get_copilot_headers", lambda *_: {})
+    monkeypatch.setattr(anthropic, "get_copilot_base_url", lambda: "https://example.invalid")
+    monkeypatch.setattr(anthropic, "log_error_request", lambda *args: None)
+    monkeypatch.setattr(state, "sse_keepalive_interval", 0)
+    monkeypatch.setattr(state, "enable_web_search_proxy", False)
+    return Flask(__name__), cache
+
+
+def invoke(stream):
+    payload = {"model": "gemini-4-neon", "max_tokens": 8, "stream": stream,
+               "messages": [{"role": "user", "content": "你好世界"}]}
+    return anthropic.handle_translated_request(
+        payload, "request-id", time.time(), "gemini-4-neon", "gemini-4-neon",
+        original_request_body=payload, request_headers={},
+    )
+
+
+def test_streamed_upstream_400_is_an_anthropic_error_and_is_recorded(translated, monkeypatch):
+    app, cache = translated
+    error = {"error": {"message": "invalid request body", "code": "invalid_request_body"}}
+    upstream = upstream_response(400, json.dumps(error))
+    sent = []
+
+    def post(url, **kwargs):
+        sent.append(kwargs)
+        return upstream
+
+    monkeypatch.setattr(anthropic.requests, "post", post)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        result = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+
+    assert result.startswith("event: error\n")
+    event = json.loads(result.split("data: ", 1)[1])
+    assert event == {"type": "error", "error": {"type": "invalid_request_error", "message": "invalid request body"}}
+    assert b"\\u4f60" not in sent[0]["data"]
+    assert "你好世界".encode() in sent[0]["data"]
+    assert json.loads(sent[0]["data"])["messages"][0]["content"] == "你好世界"
+    record = cache.get_record("request-id")
+    assert record["status_code"] == 400
+    assert record["response_body"] == event
+    assert record["upstream_response_body"] == error
+    assert record["request_size"] == len(sent[0]["data"])
+    assert record["response_size"] == len(upstream.content)
+
+
+def test_streamed_plain_text_error_and_connection_errors_are_valid_events(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(anthropic.requests, "post", lambda *args, **kwargs: upstream_response(413, "body too large"))
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        result = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    event = json.loads(result.split("data: ", 1)[1])
+    assert event["error"] == {"type": "request_too_large", "message": "body too large"}
+    assert cache.get_record("request-id")["response_body"] == event
+
+    def timeout(*args, **kwargs):
+        raise requests.exceptions.ReadTimeout()
+    monkeypatch.setattr(anthropic.requests, "post", timeout)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        result = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    event = json.loads(result.split("data: ", 1)[1])
+    assert event["error"]["message"] == "Upstream connection failed"
+    assert cache.get_record("request-id")["status_code"] == 504
+
+
+def test_non_streaming_upstream_error_is_translated_and_recorded(translated, monkeypatch):
+    app, cache = translated
+    error = {"error": {"message": "prompt too long", "code": "context_length_exceeded"}}
+    upstream = upstream_response(400, json.dumps(error))
+    monkeypatch.setattr(anthropic.requests, "post", lambda *args, **kwargs: upstream)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response, status = invoke(False)
+        result = response.get_json()
+    assert status == 400
+    assert result == {"type": "error", "error": {"type": "invalid_request_error", "message": "prompt too long"}}
+    record = cache.get_record("request-id")
+    assert record["upstream_response_body"] == error
+    assert record["response_body"] == result
+
+
+def test_error_after_keepalive_is_still_delivered(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(state, "sse_keepalive_interval", 0.01)
+
+    def slow_post(*args, **kwargs):
+        time.sleep(0.04)
+        return upstream_response(429, json.dumps({"error": {"message": "try later"}}))
+
+    monkeypatch.setattr(anthropic.requests, "post", slow_post)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        result = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    assert result.startswith("event: ping\n")
+    assert '"type": "rate_limit_error"' in result
+    assert '"message": "try later"' in result
+    assert cache.get_record("request-id")["status_code"] == 429
+
+
+def test_streamed_success_keeps_translated_events(translated, monkeypatch):
+    app, cache = translated
+    chunk = {"id": "chat-1", "model": "gemini-4-neon", "choices": [
+        {"index": 0, "delta": {"role": "assistant", "content": "Hello"}, "finish_reason": None},
+    ]}
+    upstream = upstream_response(200, "data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n")
+    monkeypatch.setattr(anthropic.requests, "post", lambda *args, **kwargs: upstream)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        result = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    assert "event: message_start" in result
+    assert '"text": "Hello"' in result
+    assert cache.get_record("request-id")["status_code"] == 200
+
+
+def test_fallback_error_is_reported_and_retry_payload_is_recorded(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(state, "enable_web_search_proxy", True)
+    monkeypatch.setattr(anthropic, "has_web_search_tool", lambda _: True)
+    monkeypatch.setattr(anthropic, "is_web_search_unsupported_error", lambda status, text: status == 400)
+    monkeypatch.setattr(anthropic, "apply_web_search_fallback", lambda payload, endpoint: payload)
+    new_payload = {"model": "gemini-4-neon", "messages": [{"role": "user", "content": "搜索"}], "stream": True}
+    monkeypatch.setattr(anthropic, "translate_anthropic_to_openai", lambda _: new_payload)
+    responses = iter([
+        upstream_response(400, "search unsupported"),
+        upstream_response(429, json.dumps({"error": {"message": "try later"}})),
+    ])
+    monkeypatch.setattr(anthropic.requests, "post", lambda *args, **kwargs: next(responses))
+    # Invoke the streaming helper directly so the monkeypatched translator is
+    # only used by the search fallback.
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = anthropic.stream_anthropic_messages(
+            {"model": "gemini-4-neon", "messages": [], "stream": True}, {}, "retry-id",
+            {"model": "gemini-4-neon"}, 1, time.time(), "gemini-4-neon", "gemini-4-neon",
+        )
+        result = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    assert '"message": "try later"' in result
+    record = cache.get_record("retry-id")
+    assert record["status_code"] == 429
+    assert record["request_body"] == new_payload
+    assert record["request_size"] == len(anthropic._translated_chat_body(new_payload))
+
+
+@pytest.mark.parametrize("body, message", [
+    ('{"detail":"prompt scan limit exceeded"}', "prompt scan limit exceeded"),
+    ('{"error":"upstream rejected the request"}', "upstream rejected the request"),
+    ('{"error":{"detail":"nested scan limit"}}', "nested scan limit"),
+])
+def test_structured_error_message_is_preserved(translated, monkeypatch, body, message):
+    app, cache = translated
+    monkeypatch.setattr(anthropic.requests, "post", lambda *args, **kwargs: upstream_response(413, body))
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        result = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    event = json.loads(result.split("data: ", 1)[1])
+    assert event["error"]["message"] == message
+    assert cache.get_record("request-id")["response_body"] == event
+
+
+def test_sse_error_after_output_is_reported(translated, monkeypatch):
+    app, cache = translated
+    chunk = {"id": "chat-1", "model": "gemini-4-neon", "choices": [
+        {"index": 0, "delta": {"role": "assistant", "content": "Hello"}, "finish_reason": None},
+    ]}
+    error = {"error": {"message": "stream failed", "code": "provider_error"}}
+    upstream = upstream_response(200, f"data: {json.dumps(chunk)}\n\ndata: {json.dumps(error)}\n\n")
+    monkeypatch.setattr(anthropic.requests, "post", lambda *args, **kwargs: upstream)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        result = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    assert '"text": "Hello"' in result
+    assert 'event: error\n' in result
+    assert '"message": "stream failed"' in result
+    record = cache.get_record("request-id")
+    assert record["status_code"] == 502
+    assert record["upstream_response_body"] == error
+
+
+def test_close_after_terminal_error_keeps_upstream_status(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(anthropic.requests, "post", lambda *args, **kwargs: upstream_response(400, '{"error":{"message":"invalid"}}'))
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        iterator = iter(response.response)
+        assert next(iterator).startswith("event: error\n")
+        iterator.close()
+    assert cache.get_record("request-id")["status_code"] == 400
+
+
+def test_disconnect_waiting_for_headers_closes_late_response(translated, monkeypatch):
+    import threading
+
+    app, cache = translated
+    gate = threading.Event()
+    closed = threading.Event()
+    monkeypatch.setattr(state, "sse_keepalive_interval", 0.01)
+    upstream = upstream_response(200, "")
+    monkeypatch.setattr(upstream, "close", closed.set)
+
+    def slow_post(*args, **kwargs):
+        gate.wait(2)
+        return upstream
+
+    monkeypatch.setattr(anthropic.requests, "post", slow_post)
+    try:
+        with app.test_request_context("/v1/messages", method="POST"):
+            response = invoke(True)
+            iterator = iter(response.response)
+            assert next(iterator).startswith("event: ping\n")
+            iterator.close()
+        assert cache.get_record("request-id")["status_code"] == 499
+    finally:
+        gate.set()
+    assert closed.wait(2)
+
+
+def test_non_streaming_retry_exhaustion_returns_error(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(state, "enable_web_search_proxy", True)
+    monkeypatch.setattr(anthropic, "has_web_search_tool", lambda _: True)
+    monkeypatch.setattr(anthropic, "is_web_search_unsupported_error", lambda status, text: status == 400)
+    monkeypatch.setattr(anthropic, "apply_web_search_fallback", lambda payload, endpoint: payload)
+    calls = []
+
+    def post(*args, **kwargs):
+        calls.append(1)
+        return upstream_response(400, '{"error":{"message":"search unsupported"}}')
+
+    monkeypatch.setattr(anthropic.requests, "post", post)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response, status = invoke(False)
+    assert len(calls) == 4
+    assert status == 400
+    assert response.get_json()["error"]["message"] == "search unsupported"
+    assert cache.get_record("request-id")["status_code"] == 400
+
+
+def test_error_body_read_failure_closes_response(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(state, "enable_web_search_proxy", True)
+    monkeypatch.setattr(anthropic, "has_web_search_tool", lambda _: True)
+
+    class BrokenResponse:
+        status_code = 400
+        ok = False
+        closed = False
+
+        @property
+        def text(self):
+            raise requests.exceptions.ReadTimeout("body timed out")
+
+        def close(self):
+            self.closed = True
+
+    upstream = BrokenResponse()
+    monkeypatch.setattr(anthropic.requests, "post", lambda *args, **kwargs: upstream)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        result = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    assert '"message": "Upstream connection failed"' in result
+    assert upstream.closed
+    assert cache.get_record("request-id")["status_code"] == 504
+
+
+@pytest.mark.parametrize("close_after_error", [False, True])
+def test_interrupted_stream_records_error_after_partial_output(translated, monkeypatch, close_after_error):
+    app, cache = translated
+    chunk = {"id": "chat-1", "model": "gemini-4-neon", "choices": [
+        {"index": 0, "delta": {"role": "assistant", "content": "Hello"}, "finish_reason": None},
+    ]}
+
+    class InterruptedResponse:
+        status_code = 200
+        ok = True
+
+        def iter_lines(self):
+            yield ("data: " + json.dumps(chunk)).encode()
+            raise requests.exceptions.ChunkedEncodingError("stream interrupted")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(anthropic.requests, "post", lambda *args, **kwargs: InterruptedResponse())
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        iterator = iter(response.response)
+        parts = []
+        for part in iterator:
+            parts.append(part)
+            if close_after_error and part.startswith("event: error\n"):
+                iterator.close()
+                break
+    assert any("stream interrupted" in part for part in parts)
+    record = cache.get_record("request-id")
+    assert record["status_code"] == 500
+    assert record["response_body"]["error"]["message"] == "stream interrupted"
