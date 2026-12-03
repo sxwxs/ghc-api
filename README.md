@@ -369,6 +369,8 @@ The Code Agent Manager shows the latest Copilot token refresh attempt/result and
 
 Copilot token refresh failures are appended as structured JSON lines to `error.log` in the ghc-api config directory. The upstream response body is retained for debugging up to 64 KiB; authentication headers and tokens are not logged.
 
+For monitoring, use `GET /health`, not `/` or `/v1/models`: the dashboard and the cached model catalog keep answering 200 after GitHub revokes the token, while every completion fails. `/health` checks the Copilot token the same way a completion does — a still-valid token costs no upstream call, an expired one is refreshed on the spot — and answers `200 {"status": "ok", ...}` or `503 {"status": "error", "error": "..."}` with the refresh error (e.g. `HTTP 401 ... Bad credentials`). While the token is broken, every probe retries the refresh and appends to `error.log`, so poll it about once a minute, not in a tight loop. The refresh has a 30-second upstream timeout; give the probe a client timeout above that (e.g. `curl -fsS -m 40 http://127.0.0.1:8313/health`).
+
 ### Config Sync and OneDrive
 
 `ghc-api` can manage and sync these files:
@@ -976,6 +978,7 @@ Configured models are selectable from `/chat` and participate in the same reques
 ### Dashboard & Monitoring
 
 - `GET /` - Web dashboard with statistics
+- `GET /health` - 200 when the Copilot token is usable, 503 with the refresh error otherwise (see [Token Management](#token-management))
 - `GET /live` - Live throughput page: tokens/second and TTFT per model for the current run
 - `GET /api/live-stats?window=5m|15m|1h|6h|24h|all&user=<id>` - Live throughput JSON, including in-flight requests
 - `GET /requests` - Request browser page
@@ -1135,7 +1138,7 @@ When you expose ghc-api beyond `localhost` (sharing a single instance with other
 | **Public — signup** | `GET /signup`, `POST /signup`, `GET /api/users-list` (token-redacted) | No basic-auth — anyone may request an account |
 | **Admin — user mgmt** | `GET /api/users`, `POST /api/users/<id>/approve`, `POST /api/users/<id>/revoke`, `DELETE /api/users/<id>` | basic-auth — `GET /api/users` returns plaintext tokens |
 | **Admin — config & data** | `POST /api/runtime-config`, `POST /api/config-manager/install-tools`, `POST /api/config-manager/sync-to-onedrive`, `POST /api/config-manager/sync-from-onedrive` | basic-auth — affect global state |
-| **Admin — dashboard & inspection** | `GET /`, `/live`, `/requests`, `/request-stats`, `/request-perf`, `/request-file-detail`, `/code-agent-manager`, `/chat`, `/agent`, all `/api/request-stats/*`, `GET /api/stats`, `/api/live-stats`, `/api/requests*`, `/api/request/<id>*`, `/api/config-manager/*`, `/api/agent/*` | basic-auth — request data and usage aggregates may expose other users' activity |
+| **Admin — dashboard & inspection** | `GET /`, `/health`, `/live`, `/requests`, `/request-stats`, `/request-perf`, `/request-file-detail`, `/code-agent-manager`, `/chat`, `/agent`, all `/api/request-stats/*`, `GET /api/stats`, `/api/live-stats`, `/api/requests*`, `/api/request/<id>*`, `/api/config-manager/*`, `/api/agent/*` | basic-auth — request data and usage aggregates may expose other users' activity |
 
 ### Sample nginx config
 

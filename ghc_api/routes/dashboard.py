@@ -21,6 +21,7 @@ from ..config_sync import (
     sync_onedrive_to_local,
 )
 from ..api_helpers import (
+    ensure_copilot_token,
     get_copilot_base_url,
     get_github_api_base_url,
     get_github_web_base_url,
@@ -409,6 +410,26 @@ def api_config_manager_token_status():
         "last_refresh_error": state.token_refresh_last_error,
         "device_flow": github_device_flow_manager.status(),
     })
+
+
+@dashboard_bp.route("/health", methods=["GET"])
+def health():
+    """Report whether ghc-api can currently serve Copilot requests.
+
+    ``/`` and ``/v1/models`` keep answering 200 when the GitHub token is
+    revoked (the dashboard is static and the model catalog is cached), so a
+    monitor watching them stays green while every completion fails. This
+    endpoint goes through the same ``ensure_copilot_token()`` a completion
+    does: a still-valid Copilot token costs nothing, an expired one is
+    refreshed now, and a refresh failure is returned as 503.
+    """
+    if not state.github_token:
+        return jsonify({"status": "error", "error": "No GitHub token is configured."}), 503
+    try:
+        ensure_copilot_token()
+    except Exception as exc:
+        return jsonify({"status": "error", "error": str(exc)}), 503
+    return jsonify({"status": "ok", "copilot_token_expires_at": state.token_expires_at})
 
 
 @dashboard_bp.route("/api/config-manager/github-device-login", methods=["POST"])

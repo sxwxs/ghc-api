@@ -1,6 +1,7 @@
 import io
 import os
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from threading import Event, Thread
@@ -298,6 +299,68 @@ class ApplicationInitializationTests(unittest.TestCase):
         self.assertFalse(state.token_refresh_last_succeeded)
         log_upstream_error.assert_called_once()
         start_reporter.assert_called_once_with()
+
+
+class HealthRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = {
+            name: getattr(state, name)
+            for name in (
+                "github_token",
+                "copilot_token",
+                "token_expires_at",
+                "token_refresh_last_attempt_at",
+                "token_refresh_last_success_at",
+                "token_refresh_last_succeeded",
+                "token_refresh_last_error",
+            )
+        }
+        state.github_token = "github-token"
+        self.client = create_app().test_client()
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            setattr(state, name, value)
+
+    @patch("ghc_api.api_helpers.requests.get")
+    def test_valid_copilot_token_is_ok_without_calling_github(self, get):
+        state.copilot_token = "copilot-token"
+        state.token_expires_at = time.time() + 1800
+
+        response = self.client.get("/health")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["status"], "ok")
+        get.assert_not_called()
+
+    @patch("ghc_api.api_helpers.log_upstream_error")
+    @patch("ghc_api.api_helpers.requests.get")
+    def test_revoked_github_token_is_503(self, get, _log_upstream_error):
+        # The incident this endpoint exists for: the Copilot token expired and
+        # GitHub rejects the stored GitHub token, while `/` still answers 200.
+        state.copilot_token = "expired-copilot-token"
+        state.token_expires_at = time.time() - 1
+        get.return_value = Mock(ok=False, status_code=401, text='{"message": "Bad credentials"}')
+
+        with redirect_stdout(io.StringIO()):
+            response = self.client.get("/health")
+
+        self.assertEqual(response.status_code, 503)
+        body = response.get_json()
+        self.assertEqual(body["status"], "error")
+        self.assertIn("HTTP 401", body["error"])
+        self.assertIn("Bad credentials", body["error"])
+        self.assertEqual(self.client.get("/").status_code, 200)
+
+    @patch("ghc_api.api_helpers.requests.get")
+    def test_missing_github_token_is_503_without_calling_github(self, get):
+        state.github_token = None
+
+        response = self.client.get("/health")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("No GitHub token", response.get_json()["error"])
+        get.assert_not_called()
 
 
 class TokenManagerRouteTests(unittest.TestCase):
