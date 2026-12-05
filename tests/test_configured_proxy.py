@@ -714,6 +714,36 @@ class ConfiguredProxyRouteTest(unittest.TestCase):
         self.assertEqual(cached["cache_read_input_tokens"], 1)
         self.assertEqual(cached["upstream_api"], "messages")
 
+    def test_messages_proxy_strips_ghc_api_reasoning_carriers(self):
+        from ghc_api.copilot_chat_compat import build_chat_reasoning_signature
+
+        upstream = FakeResponse(payload={
+            "id": "msg-1", "type": "message", "role": "assistant", "model": "claude-deployment",
+            "content": [{"type": "text", "text": "Hello"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 5, "output_tokens": 2},
+        })
+        native = {"type": "thinking", "thinking": "native", "signature": "anthropic-signature"}
+        with mock.patch("ghc_api.proxy.client.requests.post", return_value=upstream) as post:
+            with self.app.test_client() as client:
+                response = client.post("/proxy/demo-profile/v1/messages", json={
+                    "model": "demo-model",
+                    "max_tokens": 128,
+                    "messages": [
+                        {"role": "user", "content": "hello"},
+                        {"role": "assistant", "content": [
+                            {"type": "thinking", "thinking": "", "signature": build_chat_reasoning_signature("gemini-4-neon", "SIG")},
+                            {"type": "text", "text": "from gemini"},
+                        ]},
+                        {"role": "assistant", "content": [native, {"type": "text", "text": "from claude"}]},
+                        {"role": "user", "content": "next"},
+                    ],
+                })
+
+        self.assertEqual(response.status_code, 200)
+        sent = post.call_args.kwargs["json"]["messages"]
+        self.assertEqual(sent[1]["content"], [{"type": "text", "text": "from gemini"}])
+        self.assertEqual(sent[2]["content"][0], native)
+
     def test_systemone_proxy_passes_decision_request_and_rewrites_model(self):
         upstream = FakeResponse(payload=DECISION_RESPONSE)
 

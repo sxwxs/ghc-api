@@ -15,7 +15,7 @@ import copy
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 
 REASONING_CARRIER_PREFIX = "ghc-api:responses-reasoning:v1:"
@@ -139,12 +139,14 @@ def parse_reasoning_carrier(signature: Any) -> Optional[ReasoningCarrier]:
 
 def strip_reasoning_carriers_from_messages_payload(
     payload: Dict[str, Any],
+    keep: Optional[Callable[[str], bool]] = None,
 ) -> Tuple[Dict[str, Any], int]:
     """Remove synthetic reasoning blocks before a native Anthropic request.
 
-    The carrier signature is meaningful only when the next hop is Responses.
+    The carrier signature is meaningful only to the backend that produced it.
     Sending it to a native Anthropic model would present a forged thinking
-    signature and can make the upstream reject the request.
+    signature and can make the upstream reject the request.  *keep* selects
+    carriers the next hop understands (e.g. its own Chat Completions reasoning).
     """
     messages = payload.get("messages")
     if not isinstance(messages, list):
@@ -166,6 +168,7 @@ def strip_reasoning_carriers_from_messages_payload(
                 isinstance(block, dict)
                 and block.get("type") == "thinking"
                 and is_reasoning_carrier(block.get("signature"))
+                and not (keep is not None and keep(block.get("signature")))
             ):
                 removed += 1
                 changed = True
