@@ -102,7 +102,13 @@ class GeminiResponsesTest(unittest.TestCase):
         self.assertEqual(result["usage"]["input_tokens_details"]["cached_tokens"], 2)
         self.assertEqual(self.post.call_args.args[0], "https://copilot.invalid/chat/completions")
         sent = self.post.call_args.kwargs["json"]
-        self.assertEqual(sent["messages"], [{"role": "system", "content": "Be concise"}, {"role": "user", "content": "Hi"}])
+        # The current user message and (with markers to spare) the leading
+        # system message get the Copilot client's cache breakpoints.
+        marker = {"copilot_cache_control": {"type": "ephemeral"}}
+        self.assertEqual(sent["messages"], [
+            {"role": "system", "content": "Be concise", **marker},
+            {"role": "user", "content": "Hi", **marker},
+        ])
         self.assertEqual(sent["max_tokens"], 30)
         self.assertEqual(self.post.call_args.kwargs["headers"]["X-Initiator"], "user")
         entry = next(iter(self.cache.cache.values()))
@@ -146,7 +152,12 @@ class GeminiResponsesTest(unittest.TestCase):
         self.assertEqual(sent["messages"][0]["role"], "system")
         self.assertEqual(sent["messages"][1]["content"][0]["image_url"]["detail"], "low")
         self.assertEqual(sent["messages"][2]["tool_calls"][0]["id"], "call-prev")
-        self.assertEqual(sent["messages"][3], {"role": "tool", "tool_call_id": "call-prev", "content": "found"})
+        # A reasoning item from another backend is not replayed to Gemini.
+        self.assertNotIn("reasoning_opaque", sent["messages"][2])
+        self.assertEqual(sent["messages"][3], {
+            "role": "tool", "tool_call_id": "call-prev", "content": "found",
+            "copilot_cache_control": {"type": "ephemeral"},
+        })
         self.assertEqual(sent["tools"][0]["function"]["name"], "lookup")
         self.assertEqual(sent["tool_choice"], {"type": "function", "function": {"name": "lookup"}})
         self.assertEqual(sent["response_format"]["json_schema"]["name"], "result")

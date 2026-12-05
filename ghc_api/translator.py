@@ -6,6 +6,14 @@ import json
 import uuid
 from typing import Any, Dict, List, Optional
 
+from .copilot_chat_compat import (
+    attach_reasoning,
+    build_chat_reasoning_signature,
+    chat_reasoning_opaque,
+    is_chat_reasoning_for,
+    reasoning_fields,
+)
+
 
 def translate_model_name(model: str) -> str:
     """Translate model names for Copilot API compatibility.
@@ -67,6 +75,7 @@ def apply_tool_result_suffix_filter(content: str) -> str:
 def translate_anthropic_to_openai(payload: Dict) -> Dict:
     """Translate Anthropic API format to OpenAI format"""
     messages = []
+    model = translate_model_name(payload.get("model", ""))
 
     # Handle system prompt
     system = payload.get("system")
@@ -118,7 +127,17 @@ def translate_anthropic_to_openai(payload: Dict) -> Dict:
         elif role == "assistant":
             if isinstance(content, list):
                 tool_uses = [b for b in content if b.get("type") == "tool_use"]
-                text_blocks = [b for b in content if b.get("type") in ("text", "thinking")]
+                # Reasoning this model produced on Chat Completions goes back as
+                # reasoning_text/reasoning_opaque fields, as the Copilot client
+                # sends it; other thinking stays visible text as before.
+                reasoning_blocks = [
+                    b for b in content
+                    if b.get("type") == "thinking" and is_chat_reasoning_for(b.get("signature"), model)
+                ]
+                text_blocks = [
+                    b for b in content
+                    if b.get("type") in ("text", "thinking") and not any(b is r for r in reasoning_blocks)
+                ]
 
                 text_content = "\n\n".join(
                     b.get("text", "") if b.get("type") == "text" else b.get("thinking", "")
@@ -126,7 +145,7 @@ def translate_anthropic_to_openai(payload: Dict) -> Dict:
                 )
 
                 if tool_uses:
-                    messages.append({
+                    assistant_message = {
                         "role": "assistant",
                         "content": text_content or None,
                         "tool_calls": [
@@ -140,15 +159,22 @@ def translate_anthropic_to_openai(payload: Dict) -> Dict:
                             }
                             for tu in tool_uses
                         ],
-                    })
+                    }
                 else:
-                    messages.append({"role": "assistant", "content": text_content})
+                    assistant_message = {"role": "assistant", "content": text_content}
+                opaques = [chat_reasoning_opaque(b.get("signature"), model) for b in reasoning_blocks]
+                attach_reasoning(
+                    assistant_message,
+                    [b.get("thinking", "") for b in reasoning_blocks],
+                    next((o for o in reversed(opaques) if o), None),
+                )
+                messages.append(assistant_message)
             else:
                 messages.append({"role": "assistant", "content": content})
 
     # Build OpenAI payload
     openai_payload = {
-        "model": translate_model_name(payload.get("model", "")),
+        "model": model,
         "messages": messages,
         "max_tokens": payload.get("max_tokens"),
         "stream": payload.get("stream", False),
@@ -160,6 +186,11 @@ def translate_anthropic_to_openai(payload: Dict) -> Dict:
         openai_payload["top_p"] = payload["top_p"]
     if payload.get("stop_sequences"):
         openai_payload["stop"] = payload["stop_sequences"]
+    # The route's effort policy has already dropped levels the model does not
+    # declare; Copilot's Chat Completions takes them as reasoning_effort.
+    output_config = payload.get("output_config")
+    if isinstance(output_config, dict) and isinstance(output_config.get("effort"), str):
+        openai_payload["reasoning_effort"] = output_config["effort"]
 
     # Translate tools
     if payload.get("tools"):
@@ -334,13 +365,25 @@ def map_openai_stop_reason_to_anthropic(reason: Optional[str]) -> Optional[str]:
     return mapping.get(reason) if reason else None
 
 
-def translate_openai_to_anthropic(response: Dict) -> Dict:
-    """Translate OpenAI response to Anthropic format"""
+def translate_openai_to_anthropic(response: Dict, model: Optional[str] = None) -> Dict:
+    """Translate OpenAI response to Anthropic format.
+
+    *model* is the model the request was sent to: reasoning is wrapped in a
+    carrier for it so the client sends it back (see translate_anthropic_to_openai).
+    """
     content = []
     stop_reason = None
 
     for choice in response.get("choices", []):
         message = choice.get("message", {})
+
+        reasoning_text, reasoning_opaque = reasoning_fields(message)
+        if reasoning_text or reasoning_opaque:
+            content.append({
+                "type": "thinking",
+                "thinking": reasoning_text or "",
+                "signature": build_chat_reasoning_signature(model or response.get("model", ""), reasoning_opaque),
+            })
 
         # Handle text content
         if message.get("content"):
