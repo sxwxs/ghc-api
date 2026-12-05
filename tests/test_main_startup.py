@@ -38,6 +38,7 @@ def startup_env(tmp_path, monkeypatch, editor_calls):
     monkeypatch.setattr(main_module, "apply_upstream_config", lambda config: None)
     monkeypatch.setattr(main_module, "model_mappings", mock.MagicMock())
     monkeypatch.setattr(main_module, "chat_completions_model_support", mock.MagicMock())
+    monkeypatch.setattr(main_module.request_log, "cleanup_enabled", False)
 
     state_snapshot = {
         key: copy.copy(value)
@@ -242,6 +243,22 @@ def test_deprecated_request_log_settings_warn_and_still_start(
     fake_app.run.assert_called_once()
     assert state.request_log_retention_days == expected_days
     assert expected_warning in capsys.readouterr().out
+
+
+def test_server_enables_request_log_cleanup_only_after_loading_config(startup_env):
+    tmp_path, fake_app = startup_env
+    (tmp_path / "config.yaml").write_text("request_log_retention_days: 0\n", encoding="utf-8")
+    seen = []
+    original = main_module.request_log.cleanup_if_new_day
+
+    def record(*args, **kwargs):
+        seen.append((main_module.request_log.cleanup_enabled, state.request_log_retention_days))
+        return original(*args, **kwargs)
+
+    with mock.patch.object(main_module.request_log, "cleanup_if_new_day", record):
+        main_module.main()
+
+    assert seen == [(True, 0)]
 
 
 def test_invalid_request_log_retention_aborts_startup(startup_env, capsys):
