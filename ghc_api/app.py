@@ -15,6 +15,10 @@ from .routes.images import images_bp, MAX_IMAGE_REQUEST_BYTES, check_image_uploa
 from .routes.proxy import proxy_bp
 from .routes.webiq import webiq_bp
 from .routes.anysearch import anysearch_bp
+from .routes.copilot_search import (
+    copilot_search_bp, MCP_PATH as COPILOT_MCP_PATH,
+    MAX_BODY_BYTES as COPILOT_MCP_MAX_BODY_BYTES,
+)
 from .state import state
 
 
@@ -57,6 +61,8 @@ PROTECTED_PATHS = frozenset({
     "/v1/search",
     "/v1/extract",
     "/v1/sub-domains",
+    # Uses the gateway's GitHub login and may consume Copilot search usage.
+    COPILOT_MCP_PATH,
 })
 
 
@@ -67,6 +73,8 @@ class _APIRequest(Request):
         limit = super().max_content_length
         if self.blueprint == "images":
             return min(limit, MAX_IMAGE_REQUEST_BYTES) if limit is not None else MAX_IMAGE_REQUEST_BYTES
+        if self.blueprint == "copilot_search":
+            return min(limit, COPILOT_MCP_MAX_BODY_BYTES) if limit is not None else COPILOT_MCP_MAX_BODY_BYTES
         return limit
 
 
@@ -156,6 +164,7 @@ def create_app() -> Flask:
     app.register_blueprint(auth_bp)
     app.register_blueprint(webiq_bp)
     app.register_blueprint(anysearch_bp)
+    app.register_blueprint(copilot_search_bp)
 
     # Error handlers
     @app.errorhandler(404)
