@@ -27,6 +27,7 @@ A Python Flask application that serves as a proxy server for GitHub Copilot API,
 - **Optional User-Token Auth**: Opt-in middleware gates LLM endpoints behind self-signup + admin-approved tokens; requests, stats, and token usage are then grouped per user
 - **Configured Upstream Proxy**: Isolated `/proxy/<profile>/v1/...` routes for config-driven OpenAI Responses, Chat Completions, and native Anthropic Messages upstreams, with private auth commands, model/header mapping, and persisted affinity routing
 - **Microsoft Web IQ**: transparent proxies for all six Web IQ v3 REST APIs and its Streamable HTTP MCP server, backed by a server-held API key
+- **Copilot web search MCP**: expose GitHub Copilot's native `web_search` to MCP clients using the gateway's existing GitHub login
 
 ## Maintenance Guides
 
@@ -750,6 +751,40 @@ depth limit are rejected with HTTP 400 instead of being silently normalised. Thi
 every `/v1/messages` backend (native Anthropic, Chat Completions translation, and the
 Responses compatibility path), because an ambiguous body cannot be forwarded with a
 predictable meaning.
+
+### GitHub Copilot web search MCP
+
+`GET|POST|DELETE /v1/copilot/mcp` exposes GitHub Copilot's own `web_search` tool over
+Streamable HTTP MCP. It uses the GitHub OAuth login already held by ghc-api; no
+separate search API key is needed. The gateway forwards the tool schema, query,
+search results and MCP session headers without translating them. GitHub may
+change the tool or its results, and access depends on the account and its policy.
+
+For example, point an MCP client at `http://127.0.0.1:8313/v1/copilot/mcp`:
+
+```json
+{
+  "mcpServers": {
+    "copilot-web": {
+      "type": "http",
+      "url": "http://127.0.0.1:8313/v1/copilot/mcp"
+    }
+  }
+}
+```
+
+Pi's native MCP client can be configured with
+`pi mcp add copilot-web --url http://127.0.0.1:8313/v1/copilot/mcp --exposure direct`.
+Codex and Claude can also use this endpoint through their MCP configuration.
+If ghc-api's `enable_auth` is on, the MCP client must supply an approved
+**ghc-api user token** in its `Authorization: Bearer ...` header, like the
+other protected gateway endpoints. The GitHub credential stays in ghc-api and
+must not be put in the client configuration.
+
+The endpoint only exposes `web_search`, does not follow redirects, and forwards
+only MCP transport headers to GitHub. It permits four concurrent requests,
+with a 120-second upstream read timeout. Queries go to GitHub and may consume
+Copilot usage. Search results can include external, untrusted content.
 
 ### Microsoft Web IQ
 

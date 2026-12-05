@@ -479,6 +479,7 @@ def main():
     print(f"OpenAI Decisions API: http://{host}:{port}/v1/decisions")
     print(f"Images API: http://{host}:{port}/v1/images/generations, /v1/images/edits")
     print(f"Anthropic API: http://{host}:{port}/v1/messages")
+    print(f"Copilot web search MCP: http://{host}:{port}/v1/copilot/mcp")
     if webiq.is_configured(state):
         print(f"Web IQ v3 REST APIs: http://{host}:{port}/v3/")
         print(f"Web IQ MCP server: http://{host}:{port}/v3/mcp")
