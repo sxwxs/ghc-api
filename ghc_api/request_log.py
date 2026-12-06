@@ -10,15 +10,22 @@ bodies live. ``RequestCache`` keeps per-request metadata plus a locator
 (``{"file", "offset", "length"}``) that points at the line written here, and
 the dashboard reads bodies back through :meth:`RequestLog.read`.
 
-Daily files are deleted after ``request_log_retention_days`` days. ``0`` keeps
-them forever. Cleanup runs at startup and again on the first append of each
-new day; it only touches files named ``YYYY-MM-DD.jl`` and their
-request-statistics sidecars.
+Daily files expire after ``request_log_retention_days`` days. ``0`` keeps
+them forever. Expired files are moved to ``requests/.trash/<day>/`` and only
+deleted ``TRASH_DAYS`` days later, so a wrong retention can still be undone.
+Cleanup only ever touches files named ``YYYY-MM-DD.jl``, their
+request-statistics sidecars and the trash.
+
+Cleanup is off until the server enables it after loading ``config.yaml``; it
+then runs at startup and on the first append of each new day. Any other
+process that imports ``ghc_api`` and writes a record (a script, a REPL, a
+test) never deletes anything.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 from collections import deque
 from datetime import date, datetime, timedelta
@@ -30,6 +37,9 @@ from .utils import get_config_dir
 
 
 DEFAULT_RETENTION_DAYS = 7
+# Expired daily files wait this many days in requests/.trash/ before deletion.
+TRASH_DAYS = 7
+TRASH_DIR = ".trash"
 RETENTION_KEY = "request_log_retention_days"
 LEGACY_SAVE_KEY = "save_request_to_file"
 
@@ -178,6 +188,8 @@ class RequestLog:
     def __init__(self) -> None:
         self._cleanup_lock = threading.Lock()
         self._last_cleanup_day: Optional[date] = None
+        # Only the server turns this on, after it has loaded config.yaml.
+        self.cleanup_enabled = False
 
     # ---------------------------------------------------------------- write
 
@@ -323,17 +335,23 @@ class RequestLog:
     # -------------------------------------------------------------- cleanup
 
     def cleanup(self, today: Optional[date] = None) -> List[str]:
-        """Delete daily files older than the retention window. Returns their names."""
+        """Move daily files older than the retention window to the trash. Returns their names.
+
+        Their statistics sidecars are derived data and are deleted right away.
+        Trash folders older than ``TRASH_DAYS`` are deleted first.
+        """
         from .request_file_stats import _index_path_for, _meta_path_for, request_stats_jobs
         from .state import state
 
+        today = today or datetime.now().date()
+        self._purge_trash(today)
         days = state.request_log_retention_days
         if days <= 0:
             return []
-        today = today or datetime.now().date()
         # Keep today plus the previous days - 1 days.
         oldest_kept = today - timedelta(days=days - 1)
         busy = set(request_stats_jobs.active_files())
+        trash = requests_dir() / TRASH_DIR / today.isoformat()
         removed: List[str] = []
         for filename in daily_files():
             day = file_date(filename)
@@ -341,11 +359,12 @@ class RequestLog:
                 continue
             path = requests_dir() / filename
             try:
-                path.unlink()
+                trash.mkdir(parents=True, exist_ok=True)
+                path.replace(trash / filename)
             except FileNotFoundError:
                 pass
             except OSError as exc:
-                print(f"[Request Log] Could not delete expired {filename}: {exc}")
+                print(f"[Request Log] Could not move expired {filename} to the trash: {exc}")
                 continue
             for sidecar in (_index_path_for(path), _meta_path_for(path)):
                 try:
@@ -356,10 +375,29 @@ class RequestLog:
                     print(f"[Request Log] Could not delete index for {filename}: {exc}")
             removed.append(filename)
         if removed:
-            print(f"[Request Log] Removed {len(removed)} expired daily file(s) (retention {days} days)")
+            print(f"[Request Log] Moved {len(removed)} expired daily file(s) to {trash} "
+                  f"(retention {days} days); they are deleted after {TRASH_DAYS} days")
         return removed
 
+    def _purge_trash(self, today: date) -> None:
+        """Delete trash folders (named after the day files were moved) older than TRASH_DAYS."""
+        oldest_kept = today - timedelta(days=TRASH_DAYS - 1)
+        try:
+            folders = [entry for entry in (requests_dir() / TRASH_DIR).iterdir() if entry.is_dir()]
+        except FileNotFoundError:
+            return
+        for folder in folders:
+            try:
+                moved_on = datetime.strptime(folder.name, "%Y-%m-%d").date()
+            except ValueError:
+                continue  # not ours
+            if moved_on < oldest_kept:
+                shutil.rmtree(folder, ignore_errors=True)
+                print(f"[Request Log] Deleted trash folder {folder}")
+
     def cleanup_if_new_day(self, today: Optional[date] = None) -> None:
+        if not self.cleanup_enabled:
+            return
         today = today or datetime.now().date()
         with self._cleanup_lock:
             if self._last_cleanup_day == today:

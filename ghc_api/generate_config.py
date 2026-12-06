@@ -198,7 +198,8 @@ auto_trim_excess_prompt_images: false
 
 # Every finished request is appended, untruncated, to requests/YYYY-MM-DD.jl in the
 # ghc-api config folder. The dashboard reads request and response bodies from these
-# files. Daily files older than this many days are deleted; 0 keeps them forever.
+# files. Daily files older than this many days are moved to requests/.trash/ and
+# deleted 7 days later; 0 keeps them forever.
 # Replaces the deprecated save_request_to_file. When only that legacy key is set,
 # true means 0 (keep forever) and false means the default of 7 days.
 request_log_retention_days: 7

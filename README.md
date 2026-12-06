@@ -459,9 +459,13 @@ the in-memory request list keeps metadata plus the record's byte offset, and
 the request browser reads details back from disk.
 
 Retention is controlled by `request_log_retention_days` (default `7`; `0`
-keeps files forever). Expired daily files and their statistics indexes are
-deleted at startup and on the first request of each new day. Only files named
-`YYYY-MM-DD.jl` are ever deleted.
+keeps files forever). At startup and on the first request of each new day,
+expired daily files are moved to `requests/.trash/<date moved>/` and deleted
+7 days later; to restore one, move it back into `requests/`. Their statistics
+indexes are rebuilt on demand, so they are deleted right away. Only files named
+`YYYY-MM-DD.jl` are ever expired, and only by the ghc-api server after it has
+loaded `config.yaml`: scripts, REPLs and tests that import `ghc_api` never
+expire anything.
 
 `save_request_to_file` is deprecated. When `request_log_retention_days` is not
 set, `save_request_to_file: true` means `0` (keep forever) and `false` means the

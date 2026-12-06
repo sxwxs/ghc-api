@@ -458,8 +458,10 @@ def main():
     with app.app_context():
         initialize_app()
 
-    # Drop expired request logs, then refill the request list from disk in the
-    # background so a large log never delays startup.
+    # Retention now comes from config.yaml, so this process may expire request
+    # logs (moved to requests/.trash/ first). Then refill the request list from
+    # disk in the background so a large log never delays startup.
+    request_log.cleanup_enabled = True
     request_log.cleanup_if_new_day()
     threading.Thread(target=_restore_recent_requests, name="restore-requests", daemon=True).start()
 

@@ -17,6 +17,7 @@ from ghc_api.cache import RequestCache
 from ghc_api.request_file_stats import _index_path_for, _meta_path_for, build_or_load_file_index
 from ghc_api.request_log import (
     DEFAULT_RETENTION_DAYS,
+    TRASH_DAYS,
     RequestLog,
     RequestLogError,
     resolve_retention_days,
@@ -75,7 +76,7 @@ def test_invalid_retention_is_rejected(value):
 # -------------------------------------------------------------------- cleanup
 
 
-def test_cleanup_deletes_only_expired_daily_files_and_their_indexes(log_dir, monkeypatch):
+def test_cleanup_moves_only_expired_daily_files_to_trash_and_drops_their_indexes(log_dir, monkeypatch):
     monkeypatch.setattr(state, "request_log_retention_days", 3)
     today = date(2026, 11, 12)
     names = [f"{(today - timedelta(days=n)).isoformat()}.jl" for n in range(5)]
@@ -94,6 +95,38 @@ def test_cleanup_deletes_only_expired_daily_files_and_their_indexes(log_dir, mon
     assert (log_dir / "notes.txt").exists()
     assert not _index_path_for(expired).exists()
     assert not _meta_path_for(expired).exists()
+    # Expired files are recoverable from the trash, unchanged.
+    trash = log_dir / ".trash" / today.isoformat()
+    assert sorted(p.name for p in trash.iterdir()) == sorted(names[3:])
+    assert json.loads((trash / names[4]).read_text(encoding="utf-8"))["id"] == names[4]
+
+
+def test_trash_folders_are_deleted_after_trash_days(log_dir, monkeypatch):
+    monkeypatch.setattr(state, "request_log_retention_days", 0)
+    today = date(2026, 11, 12)
+    trash = log_dir / ".trash"
+    for age in (TRASH_DAYS - 1, TRASH_DAYS):
+        folder = trash / (today - timedelta(days=age)).isoformat()
+        write_lines(folder / "2026-01-01.jl", [{"id": age}])
+    (trash / "keep-me").mkdir()
+
+    # The trash is purged even when retention keeps everything.
+    RequestLog().cleanup(today)
+
+    assert sorted(p.name for p in trash.iterdir()) == sorted(
+        [(today - timedelta(days=TRASH_DAYS - 1)).isoformat(), "keep-me"])
+
+
+def test_appending_never_expires_anything_until_the_server_enables_cleanup(log_dir):
+    """A script or test that imports ghc_api and writes a record must not
+    apply a retention it did not configure to the real request logs."""
+    old = log_dir / "2001-01-01.jl"
+    write_lines(old, [{"id": "old"}])
+
+    RequestLog().append({"id": "new"})
+
+    assert old.exists()
+    assert not (log_dir / ".trash").exists()
 
 
 def test_zero_retention_keeps_everything(log_dir, monkeypatch):
@@ -105,6 +138,7 @@ def test_zero_retention_keeps_everything(log_dir, monkeypatch):
 
 def test_cleanup_runs_once_per_day_on_append(log_dir, monkeypatch):
     log = RequestLog()
+    log.cleanup_enabled = True
     with mock.patch.object(log, "cleanup") as cleanup:
         log.append({"id": "a"})
         log.append({"id": "b"})
