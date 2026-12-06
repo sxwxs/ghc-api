@@ -302,7 +302,7 @@ def api_runtime_config_update():
             state.upstream_read_timeout = timeout
 
         if "chat_completions_max_body_bytes" in payload:
-            state.chat_completions_max_body_bytes = validate_chat_completions_max_body_bytes(
+            max_body_bytes = validate_chat_completions_max_body_bytes(
                 payload["chat_completions_max_body_bytes"])
 
         if "sse_keepalive_interval" in payload:
@@ -382,6 +382,9 @@ def api_runtime_config_update():
 
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
+
+    if "chat_completions_max_body_bytes" in payload:
+        state.chat_completions_max_body_bytes = max_body_bytes
 
     return jsonify({
         "message": "Runtime configuration updated. This does not modify config.yaml.",

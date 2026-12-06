@@ -1641,7 +1641,6 @@ def chat_completions():
     """Handle chat completions (OpenAI format)"""
     try:
         start_time = time.time()
-        ensure_copilot_token()
         payload = request.get_json()
         original_request_body = copy.deepcopy(payload)
         payload.pop("service_tier", None)
@@ -1703,9 +1702,6 @@ def chat_completions():
             for msg in payload.get("messages", [])
         )
 
-        headers = get_copilot_headers(enable_vision)
-        headers["X-Initiator"] = "agent" if is_agent_call else "user"
-
         via_responses = _should_route_chat_completions_via_responses(translated_model)
         if not via_responses and "reasoning_effort" in payload:
             payload["reasoning_effort"] = _model_reasoning_effort(translated_model, payload["reasoning_effort"])
@@ -1713,17 +1709,10 @@ def chat_completions():
         request_body = _compact_json_dumps(payload)
         request_size = len(request_body.encode("utf-8"))
 
-        if via_responses:
-            return chat_completions_via_responses(
-                payload, headers, request_id, request_body, request_size, start_time,
-                original_model, translated_model, original_request_body, request_headers,
-                client_ip=client_ip, user_id=user_id,
-            )
-
         # Return a real HTTP error before starting SSE. Compatible clients such
         # as Pi can compact and retry when they see request_too_large / 413.
         max_body_bytes = state.chat_completions_max_body_bytes
-        if max_body_bytes and request_size > max_body_bytes:
+        if not via_responses and max_body_bytes and request_size > max_body_bytes:
             error_body = {"error": {
                 "message": (
                     f"Chat Completions request body is {request_size} bytes, exceeding "
@@ -1747,12 +1736,24 @@ def chat_completions():
                 "status_code": 413,
                 "request_size": request_size,
                 "response_size": len(error_response.get_data()),
+                "upstream_request_sent": False,
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "duration": round(time.time() - start_time, 2),
                 "user_id": user_id,
             })
             return error_response
+
+        ensure_copilot_token()
+        headers = get_copilot_headers(enable_vision)
+        headers["X-Initiator"] = "agent" if is_agent_call else "user"
+
+        if via_responses:
+            return chat_completions_via_responses(
+                payload, headers, request_id, request_body, request_size, start_time,
+                original_model, translated_model, original_request_body, request_headers,
+                client_ip=client_ip, user_id=user_id,
+            )
 
         if payload.get("stream"):
             return stream_chat_completions(payload, headers, request_id, request_body, request_size, start_time,

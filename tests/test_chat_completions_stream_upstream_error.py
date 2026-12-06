@@ -234,10 +234,14 @@ def test_configured_body_limit_returns_413_before_contacting_upstream(chat_clien
     wire_size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     monkeypatch.setattr(state, "chat_completions_max_body_bytes", wire_size - 1)
 
-    with mock.patch.object(openai.requests, "post") as post:
+    with mock.patch.object(openai.requests, "post") as post, \
+            mock.patch.object(openai, "ensure_copilot_token", side_effect=RuntimeError("refresh failed")) as refresh, \
+            mock.patch.object(openai, "get_copilot_headers") as headers:
         response = client.post("/v1/chat/completions", json=payload)
 
     post.assert_not_called()
+    refresh.assert_not_called()
+    headers.assert_not_called()
     assert response.status_code == 413
     error = response.get_json()["error"]
     assert error["code"] == "request_too_large"
@@ -248,6 +252,12 @@ def test_configured_body_limit_returns_413_before_contacting_upstream(chat_clien
     assert record["request_size"] == wire_size
     assert record["response_size"] == len(response.data)
     assert record["response_body"] == response.get_json()
+    assert record["upstream_request_sent"] is False
+    assert cache.request_count == 1
+    assert cache.bytes_sent == cache.bytes_received == 0
+    assert cache.model_stats["gemini-4-neon"]["bytes_sent"] == 0
+    assert cache.endpoint_stats["/v1/chat/completions"]["bytes_received"] == 0
+    assert cache.get_user_provider_model_token_snapshot() == {}
 
 
 @pytest.mark.parametrize("limit_enabled", [False, True])
@@ -291,4 +301,9 @@ def test_runtime_body_limit_can_be_updated_and_validated(chat_client, monkeypatc
         response = client.post("/api/runtime-config", json={"chat_completions_max_body_bytes": invalid})
         assert response.status_code == 400
         assert state.chat_completions_max_body_bytes == 4194304
+    response = client.post("/api/runtime-config", json={
+        "chat_completions_max_body_bytes": 0, "sse_keepalive_interval": -1,
+    })
+    assert response.status_code == 400
+    assert state.chat_completions_max_body_bytes == 4194304
     assert client.post("/api/runtime-config", json={"chat_completions_max_body_bytes": 0}).status_code == 200

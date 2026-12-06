@@ -202,9 +202,12 @@ class RequestCache:
 
     def _count_completion(self, entry: Dict[str, Any], data: Dict) -> Tuple[str, str]:
         """Update the usage counters for one finished request. Called from within self.lock."""
+        upstream_request_sent = data.get("upstream_request_sent", True)
+        bytes_sent = data.get("request_size", 0) if upstream_request_sent else 0
+        bytes_received = data.get("response_size", 0) if upstream_request_sent else 0
         self.request_count += 1
-        self.bytes_sent += data.get("request_size", 0)
-        self.bytes_received += data.get("response_size", 0)
+        self.bytes_sent += bytes_sent
+        self.bytes_received += bytes_received
 
         user_id = _coerce_user_id(entry.get("user_id"))
 
@@ -225,8 +228,8 @@ class RequestCache:
         self.model_stats[model]["output_tokens"] += data.get("output_tokens", 0)
         self.model_stats[model]["cache_creation_input_tokens"] += data.get("cache_creation_input_tokens", 0)
         self.model_stats[model]["cache_read_input_tokens"] += data.get("cache_read_input_tokens", 0)
-        self.model_stats[model]["bytes_sent"] += data.get("request_size", 0)
-        self.model_stats[model]["bytes_received"] += data.get("response_size", 0)
+        self.model_stats[model]["bytes_sent"] += bytes_sent
+        self.model_stats[model]["bytes_received"] += bytes_received
 
         # Update endpoint stats
         endpoint = data.get("endpoint", "unknown")
@@ -237,8 +240,8 @@ class RequestCache:
                 "bytes_received": 0,
             }
         self.endpoint_stats[endpoint]["request_count"] += 1
-        self.endpoint_stats[endpoint]["bytes_sent"] += data.get("request_size", 0)
-        self.endpoint_stats[endpoint]["bytes_received"] += data.get("response_size", 0)
+        self.endpoint_stats[endpoint]["bytes_sent"] += bytes_sent
+        self.endpoint_stats[endpoint]["bytes_received"] += bytes_received
 
         # Per-user accumulators (kept in parallel to the global ones above).
         self._bump_user_stats(
@@ -249,9 +252,13 @@ class RequestCache:
             output_tokens=data.get("output_tokens", 0),
             cache_creation_input_tokens=data.get("cache_creation_input_tokens", 0),
             cache_read_input_tokens=data.get("cache_read_input_tokens", 0),
-            bytes_sent=data.get("request_size", 0),
-            bytes_received=data.get("response_size", 0),
+            bytes_sent=bytes_sent,
+            bytes_received=bytes_received,
         )
+
+        # A local rejection is a proxy request, but it never reached a provider.
+        if not upstream_request_sent:
+            return model, endpoint
 
         provider = str(data.get("upstream_provider") or entry.get("upstream_provider") or "copilot")
         billing_key = (user_id, provider, model)

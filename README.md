@@ -261,8 +261,10 @@ or configured proxy routes. This is a byte limit, independent of model token lim
 
 Clients such as Pi can recognize the 413, compact their conversation and retry.
 Compaction itself sends another request and can fail if its input is still above
-the limit; a single large message or attachment may also require manual reduction.
-The proxy never truncates the conversation or performs compaction itself.
+the limit. A client may also retain too much recent history, or find nothing to
+compact; even a successful summary can leave the retry above the limit. Large
+messages or attachments may require manual reduction. The proxy never truncates
+the conversation or performs compaction itself.
 
 ### Anthropic Messages → Responses wire profiles
 
