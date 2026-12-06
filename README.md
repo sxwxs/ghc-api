@@ -786,6 +786,22 @@ only MCP transport headers to GitHub. It permits four concurrent requests,
 with a 120-second upstream read timeout. Queries go to GitHub and may consume
 Copilot usage. Search results can include external, untrusted content.
 
+To guard against DNS rebinding, the endpoint accepts only `localhost`,
+`127.0.0.1` and `[::1]` Host headers by default. Requests without an Origin
+are allowed for native clients; browser Origins are rejected unless explicitly
+listed. Cross-site browser requests without Origin are also rejected when
+Fetch Metadata is present. For a remote deployment, configure the exact hosts
+and trusted browser origins in `config.yaml`, and enable user-token auth:
+
+```yaml
+copilot_mcp_allowed_hosts: ["localhost", "127.0.0.1", "[::1]", "gateway.example.com:443"]
+copilot_mcp_allowed_origins: ["https://client.example.com"]
+```
+
+A host entry without a port permits any port; origins match scheme, host and
+port. Wildcards are not supported. These settings apply only to this MCP route
+and do not add CORS response headers.
+
 ### Microsoft Web IQ
 
 All production Web IQ v3 services are exposed using the server-held API key:

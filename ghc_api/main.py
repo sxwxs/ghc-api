@@ -336,6 +336,9 @@ def main():
         if 'web_search_proxy_endpoint' in config:
             state.web_search_proxy_endpoint = config['web_search_proxy_endpoint']
 
+        from .routes.copilot_search import apply_copilot_mcp_config
+        apply_copilot_mcp_config(config, state)
+
         # Load Microsoft Web IQ settings. The API key is deliberately kept in
         # server-side state and only a configured/not-configured flag reaches UI.
         if 'enable_webiq' in config:

@@ -1,12 +1,17 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import requests
+import yaml
+from werkzeug.test import EnvironBuilder
 
 from ghc_api.app import PROTECTED_PATHS, create_app
-from ghc_api.routes.copilot_search import MCP_PATH
+from ghc_api.generate_config import generate_config_file
+from ghc_api.routes.copilot_search import MCP_PATH, apply_copilot_mcp_config
 from ghc_api.state import state
 
 
@@ -18,15 +23,19 @@ def upstream(status=200, body=b'data: {"jsonrpc":"2.0","id":1,"result":{}}\n\n',
 
 class CopilotSearchMcpTest(unittest.TestCase):
     def setUp(self):
-        self.saved = (state.github_token, state.account_type, state.copilot_api_base_url, state.enable_auth)
+        self.saved = (state.github_token, state.account_type, state.copilot_api_base_url, state.enable_auth,
+                      state.copilot_mcp_allowed_hosts, state.copilot_mcp_allowed_origins)
         state.github_token = "server-github-secret"
         state.account_type = "enterprise"
         state.copilot_api_base_url = ""
         state.enable_auth = False
-        self.client = create_app().test_client()
+        state.copilot_mcp_allowed_hosts = ["localhost", "127.0.0.1", "[::1]"]
+        state.copilot_mcp_allowed_origins = []
+        self.client = create_app().test_client(use_cookies=False)
 
     def tearDown(self):
-        state.github_token, state.account_type, state.copilot_api_base_url, state.enable_auth = self.saved
+        (state.github_token, state.account_type, state.copilot_api_base_url, state.enable_auth,
+         state.copilot_mcp_allowed_hosts, state.copilot_mcp_allowed_origins) = self.saved
 
     @patch("ghc_api.routes.copilot_search.requests.request")
     def test_mcp_transport_preserves_session_and_results_without_client_credentials(self, send):
@@ -75,6 +84,114 @@ class CopilotSearchMcpTest(unittest.TestCase):
             response = self.client.delete(MCP_PATH)
             self.assertEqual(response.status_code, 204)
             send.return_value.close.assert_called_once()
+
+    @patch("ghc_api.routes.copilot_search.requests.request")
+    def test_many_head_requests_close_upstream_and_release_slots(self, send):
+        for status in (200, 202, 204, 404) * 3:
+            remote = send.return_value = upstream(status=status)
+            response = self.client.head(MCP_PATH)
+            self.assertEqual(response.status_code, status)
+            self.assertEqual(response.data, b"")
+            remote.iter_content.assert_not_called()
+            remote.close.assert_called_once()
+        send.return_value = upstream()
+        response = self.client.post(MCP_PATH, json={})
+        self.assertEqual(response.status_code, 200)
+        response.get_data()
+        send.return_value.close.assert_called_once()
+
+    @patch("ghc_api.routes.copilot_search.requests.request")
+    def test_disconnect_before_stream_iteration_releases_slots(self, send):
+        app = create_app()
+        for _ in range(10):
+            remote = send.return_value = upstream()
+            builder = EnvironBuilder(path=MCP_PATH, method="GET", headers={"Host": "localhost"})
+            try:
+                response = app.wsgi_app(builder.get_environ(), lambda status, headers, exc_info=None: None)
+                response.close()
+                response.close()
+            finally:
+                builder.close()
+            remote.iter_content.assert_not_called()
+            remote.close.assert_called_once()
+        send.return_value = upstream()
+        response = self.client.post(MCP_PATH, json={})
+        self.assertEqual(response.status_code, 200)
+        response.get_data()
+        send.return_value.close.assert_called_once()
+
+    @patch("ghc_api.routes.copilot_search.requests.request")
+    def test_default_hosts_allow_native_clients_and_block_rebinding(self, send):
+        for host in ("localhost", "LOCALHOST:8313", "127.0.0.1:8313", "[::1]:8313"):
+            send.return_value = upstream()
+            response = self.client.post(MCP_PATH, json={}, headers={"Host": host})
+            self.assertEqual(response.status_code, 200, host)
+            response.get_data()
+        send.reset_mock()
+        for host in ("evil.example:8313", "localhost.evil.example", "127.0.0.1.evil.example",
+                     "user@localhost", "localhost:"):
+            response = self.client.post(MCP_PATH, json={}, headers={"Host": host})
+            self.assertEqual(response.status_code, 403, host)
+        send.assert_not_called()
+
+    @patch("ghc_api.routes.copilot_search.requests.request")
+    def test_browser_origins_require_an_explicit_independent_allowlist(self, send):
+        response = self.client.post(MCP_PATH, json={}, headers={"Origin": "http://localhost"})
+        self.assertEqual(response.status_code, 403)
+        state.copilot_mcp_allowed_origins = ["https://client.example:8443"]
+        for origin in ("http://evil.example:8313", "http://localhost:8313", "null", "",
+                       "https://client.example", "http://client.example:8443", "https://client.example:8443/",
+                       "https://client.example:8443, https://evil.example"):
+            response = self.client.post(MCP_PATH, json={}, headers={"Host": "localhost:8313", "Origin": origin})
+            self.assertEqual(response.status_code, 403, origin)
+        response = self.client.post(MCP_PATH, json={}, headers={"Host": "evil.example:8313",
+                                                                "Origin": "https://client.example:8443"})
+        self.assertEqual(response.status_code, 403)
+        for site in ("cross-site", "same-site"):
+            response = self.client.get(MCP_PATH, headers={"Host": "localhost:8313", "Sec-Fetch-Site": site})
+            self.assertEqual(response.status_code, 403)
+        send.assert_not_called()
+        send.return_value = upstream()
+        response = self.client.post(MCP_PATH, json={}, headers={"Host": "localhost:8313",
+                                                                "Origin": "https://client.example:8443"})
+        self.assertEqual(response.status_code, 200)
+        response.get_data()
+
+    @patch("ghc_api.routes.copilot_search.requests.request")
+    def test_configured_remote_host_is_exact_and_port_can_be_pinned(self, send):
+        apply_copilot_mcp_config({"copilot_mcp_allowed_hosts": ["gateway.example:443"]}, state)
+        for host in ("gateway.example", "gateway.example:8443", "gateway.example.evil:443", "localhost:8313"):
+            self.assertEqual(self.client.post(MCP_PATH, json={}, headers={"Host": host}).status_code, 403)
+        send.assert_not_called()
+        send.return_value = upstream()
+        response = self.client.post(MCP_PATH, json={}, headers={"Host": "GATEWAY.EXAMPLE:443"})
+        self.assertEqual(response.status_code, 200)
+        response.get_data()
+
+    def test_config_allowlists_reject_invalid_entries_without_partial_updates(self):
+        for key, entries in (
+            ("copilot_mcp_allowed_hosts", "localhost"),
+            ("copilot_mcp_allowed_hosts", ["*.example.com"]),
+            ("copilot_mcp_allowed_hosts", ["localhost:65536"]),
+            ("copilot_mcp_allowed_origins", ["*"]),
+            ("copilot_mcp_allowed_origins", ["null"]),
+            ("copilot_mcp_allowed_origins", ["http://example.com/"]),
+            ("copilot_mcp_allowed_origins", ["http://example.com?"]),
+        ):
+            before = list(state.copilot_mcp_allowed_hosts)
+            config = {"copilot_mcp_allowed_hosts": ["example.com"], key: entries}
+            with self.assertRaises(ValueError, msg=key):
+                apply_copilot_mcp_config(config, state)
+            self.assertEqual(state.copilot_mcp_allowed_hosts, before)
+
+    def test_generated_config_has_safe_copilot_mcp_defaults(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("ghc_api.generate_config.get_config_dir", return_value=directory):
+                generate_config_file()
+            config = yaml.safe_load((Path(directory) / "config.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(config["copilot_mcp_allowed_hosts"], ["localhost", "127.0.0.1", "[::1]"])
+        self.assertEqual(config["copilot_mcp_allowed_origins"], [])
+        apply_copilot_mcp_config(config, state)
 
     @patch("ghc_api.routes.copilot_search.requests.request")
     def test_rejects_upstream_login_and_redirects_without_leaking_bodies(self, send):
