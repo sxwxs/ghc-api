@@ -2558,12 +2558,17 @@ def stream_anthropic_messages(openai_payload: Dict, headers: Dict, request_id: s
             response = yield from _wait_anthropic_response_with_ping(pending_response)
             pending_response = None
             status_code = response.status_code
+            response_text = None
+            if not response.ok:
+                pending_response = BackgroundResult(lambda: response.text, label="messages_translated")
+                response_text = yield from _wait_anthropic_response_with_ping(pending_response)
+                pending_response = None
 
             # Handle web search unsupported error before streaming begins
             if (not response.ok and
                     state.enable_web_search_proxy and
                     has_web_search_tool(anthropic_payload) and
-                    is_web_search_unsupported_error(response.status_code, response.text)):
+                    is_web_search_unsupported_error(response.status_code, response_text)):
                 print(f"[Stream Anthropic] Web search unsupported, applying search proxy fallback for request {request_id}")
                 modified_payload = apply_web_search_fallback(anthropic_payload, state.web_search_proxy_endpoint)
                 new_openai_payload = translate_anthropic_to_openai(modified_payload)
@@ -2584,10 +2589,13 @@ def stream_anthropic_messages(openai_payload: Dict, headers: Dict, request_id: s
                 response = yield from _wait_anthropic_response_with_ping(pending_response)
                 pending_response = None
                 status_code = response.status_code
+                if not response.ok:
+                    pending_response = BackgroundResult(lambda: response.text, label="messages_translated")
+                    response_text = yield from _wait_anthropic_response_with_ping(pending_response)
+                    pending_response = None
 
             if not response.ok:
                 try:
-                    response_text = response.text
                     upstream_error_size = len(response_text.encode("utf-8"))
                     upstream_error = _parse_response_body(response)
                     anthropic_error = _translated_chat_error(upstream_error, status_code)
@@ -2686,7 +2694,7 @@ def stream_anthropic_messages(openai_payload: Dict, headers: Dict, request_id: s
             "endpoint": "/v1/messages",
             "status_code": status_code,
             "request_size": final_request_size,
-            "response_size": upstream_error_size if upstream_error is not None else sum(len(json.dumps(c)) for c in response_chunks),
+            "response_size": upstream_error_size + sum(len(json.dumps(c)) for c in response_chunks),
             "input_tokens": total_input_tokens,
             "output_tokens": total_output_tokens,
             "cache_read_input_tokens": total_cache_read_input_tokens,

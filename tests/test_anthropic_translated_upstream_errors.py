@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 
 import pytest
@@ -123,6 +124,41 @@ def test_error_after_keepalive_is_still_delivered(translated, monkeypatch):
     assert cache.get_record("request-id")["status_code"] == 429
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_slow_error_body_emits_pings(translated, monkeypatch, fallback):
+    app, cache = translated
+    gate = threading.Event()
+    monkeypatch.setattr(state, "sse_keepalive_interval", 0.01)
+    monkeypatch.setattr(state, "enable_web_search_proxy", fallback)
+    monkeypatch.setattr(anthropic, "has_web_search_tool", lambda _: True)
+    monkeypatch.setattr(anthropic, "is_web_search_unsupported_error", lambda status, text: status == 400)
+    monkeypatch.setattr(anthropic, "apply_web_search_fallback", lambda payload, endpoint: payload)
+
+    class SlowResponse(requests.Response):
+        @property
+        def text(self):
+            gate.wait(2)
+            return super().text
+
+    slow = SlowResponse()
+    slow.status_code = 429
+    slow._content = b'{"error":{"message":"try later"}}'
+    slow._content_consumed = True
+    responses = iter(([upstream_response(400, "search unsupported")] if fallback else []) + [slow])
+    monkeypatch.setattr(anthropic.requests, "post", lambda *args, **kwargs: next(responses))
+    try:
+        with app.test_request_context("/v1/messages", method="POST"):
+            response = invoke(True)
+            iterator = iter(response.response)
+            assert next(iterator).startswith("event: ping\n")
+            gate.set()
+            result = "".join(iterator)
+        assert '"message": "try later"' in result
+        assert cache.get_record("request-id")["status_code"] == 429
+    finally:
+        gate.set()
+
+
 def test_streamed_success_keeps_translated_events(translated, monkeypatch):
     app, cache = translated
     chunk = {"id": "chat-1", "model": "gemini-4-neon", "choices": [
@@ -199,6 +235,7 @@ def test_sse_error_after_output_is_reported(translated, monkeypatch):
     record = cache.get_record("request-id")
     assert record["status_code"] == 502
     assert record["upstream_response_body"] == error
+    assert record["response_size"] == len(json.dumps(chunk)) + len(json.dumps(error).encode("utf-8"))
 
 
 def test_close_after_terminal_error_keeps_upstream_status(translated, monkeypatch):
