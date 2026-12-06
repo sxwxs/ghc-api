@@ -27,6 +27,7 @@ from .config import (
     DEFAULT_MODEL_MAPPINGS,
     chat_completions_model_support,
     DEFAULT_CHAT_COMPLETIONS_MODEL_SUPPORT,
+    validate_chat_completions_max_body_bytes,
 )
 from .config_sync import print_sync_diff_status
 from .generate_config import generate_config_file, open_config_in_editor
@@ -285,6 +286,9 @@ def main():
             state.max_connection_retries = config['max_connection_retries']
         if 'upstream_read_timeout' in config:
             state.upstream_read_timeout = int(config['upstream_read_timeout'])
+        if 'chat_completions_max_body_bytes' in config:
+            state.chat_completions_max_body_bytes = validate_chat_completions_max_body_bytes(
+                config['chat_completions_max_body_bytes'])
         if 'sse_keepalive_interval' in config:
             state.sse_keepalive_interval = int(config['sse_keepalive_interval'])
         if 'responses_pre_header_grace' in config:

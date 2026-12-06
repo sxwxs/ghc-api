@@ -132,6 +132,23 @@ def test_valid_config_is_used(startup_env):
     assert kwargs["debug"] is True
 
 
+@pytest.mark.parametrize("configured, valid", [
+    ("0", True), ("4194304", True), ("-1", False), ("true", False),
+    ("1.5", False), ('"100"', False), ("null", False),
+])
+def test_chat_completions_body_limit_config(startup_env, configured, valid):
+    tmp_path, fake_app = startup_env
+    (tmp_path / "config.yaml").write_text(
+        f"debug: true\nchat_completions_max_body_bytes: {configured}\n", encoding="utf-8")
+    if valid:
+        main_module.main()
+        assert state.chat_completions_max_body_bytes == int(configured)
+    else:
+        with pytest.raises(SystemExit):
+            main_module.main()
+        fake_app.run.assert_not_called()
+
+
 def test_canonical_webiq_config_covers_all_services(startup_env):
     tmp_path, _fake_app = startup_env
     (tmp_path / "config.yaml").write_text(

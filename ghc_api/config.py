@@ -20,6 +20,13 @@ DEFAULT_COPILOT_VERSION = "0.26.7"
 DEFAULT_API_VERSION = "2025-04-01"
 DEFAULT_VSCODE_VERSION = "1.93.0"
 
+
+def validate_chat_completions_max_body_bytes(value: Any) -> int:
+    """Validate the optional limit for the direct Chat Completions wire body."""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError("'chat_completions_max_body_bytes' must be an integer >= 0")
+    return value
+
 # Default model mappings (will be replaced if config file includes model_mappings)
 DEFAULT_MODEL_MAPPINGS = {
     "exact": {

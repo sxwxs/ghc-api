@@ -210,6 +210,8 @@ enable_responses_early_failure_retry: true # Transparently retry a stream that r
 
 # Streaming reliability
 upstream_read_timeout: 1800   # Read timeout (seconds) for each upstream Copilot request
+chat_completions_max_body_bytes: 0 # Optional limit for the UTF-8 body sent to native
+                              # Chat Completions. 0 disables; 4194304 sets 4 MiB.
 sse_keepalive_interval: 30    # Send a keepalive ping to the client when a stream is idle
                               # this many seconds (keeps clients like Claude Code from
                               # timing out while the model "thinks"). Set 0 to disable.
@@ -243,6 +245,24 @@ auto_trim_excess_prompt_images: false # If a request carries more images than th
                               # a text placeholder so long multimodal sessions do not fail
                               # with HTTP 400 "too many images". Lossy; opt-in.
 ```
+
+### Chat Completions request-size guard
+
+Set `chat_completions_max_body_bytes` to a positive integer to reject oversized
+requests locally with HTTP 413 and an OpenAI-style `request_too_large` error.
+For example, `4194304` sets a 4 MiB limit. The limit is disabled by default;
+it can also be changed through the in-memory Runtime Config Override.
+
+The guard measures the actual compact UTF-8 JSON sent to native Copilot Chat
+Completions after model mapping and request modifications. It covers streaming
+and non-streaming requests on both Chat Completions URL aliases. It does not
+apply to Chat Completions routed through Responses, `/v1/responses`, `/v1/messages`,
+or configured proxy routes. This is a byte limit, independent of model token limits.
+
+Clients such as Pi can recognize the 413, compact their conversation and retry.
+Compaction itself sends another request and can fail if its input is still above
+the limit; a single large message or attachment may also require manual reduction.
+The proxy never truncates the conversation or performs compaction itself.
 
 ### Anthropic Messages → Responses wire profiles
 

@@ -74,6 +74,10 @@ class State:
         # value so it applies to both the connect and read phases.
         self.upstream_read_timeout: int = 1800
 
+        # Optional limit on the UTF-8 body sent to native Chat Completions.
+        # Zero leaves upstream limits unchanged.
+        self.chat_completions_max_body_bytes: int = 0
+
         # SSE keepalive: when a stream is idle this many seconds, emit a keepalive
         # ping to the client so its read timeout does not fire. 0 disables.
         self.sse_keepalive_interval: int = 30

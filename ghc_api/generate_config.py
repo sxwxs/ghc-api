@@ -163,6 +163,13 @@ max_connection_retries: 3
 # sends no data for this long, the request is aborted.
 upstream_read_timeout: 1800
 
+# Optional limit in bytes for the compact UTF-8 body sent to native
+# /chat/completions. A request over the limit receives HTTP 413 before streaming,
+# allowing clients that recognize it (such as Pi) to compact and retry. Set to 0
+# to disable. For example, 4194304 sets a 4 MiB limit. Applies to both streaming
+# and non-streaming requests, not Chat Completions routed through Responses.
+chat_completions_max_body_bytes: 0
+
 # SSE Keepalive
 # -------------
 # When a streaming response is idle (no data from upstream) for this many seconds,

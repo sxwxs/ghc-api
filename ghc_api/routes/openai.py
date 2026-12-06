@@ -1720,6 +1720,40 @@ def chat_completions():
                 client_ip=client_ip, user_id=user_id,
             )
 
+        # Return a real HTTP error before starting SSE. Compatible clients such
+        # as Pi can compact and retry when they see request_too_large / 413.
+        max_body_bytes = state.chat_completions_max_body_bytes
+        if max_body_bytes and request_size > max_body_bytes:
+            error_body = {"error": {
+                "message": (
+                    f"Chat Completions request body is {request_size} bytes, exceeding "
+                    f"the configured limit of {max_body_bytes} bytes. "
+                    "Compact the conversation or reduce the input and retry."
+                ),
+                "type": "invalid_request_error",
+                "code": "request_too_large",
+            }}
+            error_response = jsonify(error_body)
+            error_response.status_code = 413
+            cache.add_request(request_id, {
+                "request_headers": request_headers,
+                "client_ip": client_ip,
+                "original_request_body": original_request_body,
+                "request_body": payload,
+                "response_body": error_body,
+                "model": original_model,
+                "translated_model": translated_model if translated_model != original_model else None,
+                "endpoint": "/v1/chat/completions",
+                "status_code": 413,
+                "request_size": request_size,
+                "response_size": len(error_response.get_data()),
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "duration": round(time.time() - start_time, 2),
+                "user_id": user_id,
+            })
+            return error_response
+
         if payload.get("stream"):
             return stream_chat_completions(payload, headers, request_id, request_body, request_size, start_time,
                                            original_model, translated_model, original_request_body, request_headers,

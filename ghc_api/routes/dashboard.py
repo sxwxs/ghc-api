@@ -11,7 +11,7 @@ from flask import Blueprint, jsonify, render_template, request
 from ..anthropic_responses import WIRE_PROFILES
 from ..cache import cache
 from ..counters import counters
-from ..config import chat_completions_model_support, model_mappings
+from ..config import chat_completions_model_support, model_mappings, validate_chat_completions_max_body_bytes
 from ..config_sync import (
     get_software_versions,
     get_config_hash_overview,
@@ -69,6 +69,7 @@ def _runtime_config() -> Dict[str, Any]:
         "system_prompt_add": state.system_prompt_add,
         "max_connection_retries": state.max_connection_retries,
         "upstream_read_timeout": state.upstream_read_timeout,
+        "chat_completions_max_body_bytes": state.chat_completions_max_body_bytes,
         "sse_keepalive_interval": state.sse_keepalive_interval,
         "auto_remove_encrypted_content_on_parse_error": state.auto_remove_encrypted_content_on_parse_error,
         "auto_trim_excess_prompt_images": state.auto_trim_excess_prompt_images,
@@ -239,6 +240,7 @@ def api_runtime_config_update():
         "system_prompt_add",
         "max_connection_retries",
         "upstream_read_timeout",
+        "chat_completions_max_body_bytes",
         "sse_keepalive_interval",
         "auto_remove_encrypted_content_on_parse_error",
         "auto_trim_excess_prompt_images",
@@ -298,6 +300,10 @@ def api_runtime_config_update():
             if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout < 0:
                 raise ValueError("'upstream_read_timeout' must be an integer >= 0")
             state.upstream_read_timeout = timeout
+
+        if "chat_completions_max_body_bytes" in payload:
+            state.chat_completions_max_body_bytes = validate_chat_completions_max_body_bytes(
+                payload["chat_completions_max_body_bytes"])
 
         if "sse_keepalive_interval" in payload:
             interval = payload["sse_keepalive_interval"]

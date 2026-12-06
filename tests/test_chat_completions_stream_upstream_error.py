@@ -222,3 +222,73 @@ def test_non_streaming_chat_completions_preserves_413_plain_text_content_type(ch
     assert response.status_code == 413
     assert response.content_type.startswith("text/plain")
     assert response.get_data(as_text=True) == "Request Entity Too Large\n"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_configured_body_limit_returns_413_before_contacting_upstream(chat_client, monkeypatch, stream):
+    client, cache = chat_client
+    payload = {
+        "model": "gemini-4-neon", "stream": stream,
+        "messages": [{"role": "user", "content": "你好" * 50}],
+    }
+    wire_size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    monkeypatch.setattr(state, "chat_completions_max_body_bytes", wire_size - 1)
+
+    with mock.patch.object(openai.requests, "post") as post:
+        response = client.post("/v1/chat/completions", json=payload)
+
+    post.assert_not_called()
+    assert response.status_code == 413
+    error = response.get_json()["error"]
+    assert error["code"] == "request_too_large"
+    assert str(wire_size) in error["message"]
+    record = _only_record(cache)
+    assert record["status_code"] == 413
+    assert record["state"] == "error"
+    assert record["request_size"] == wire_size
+    assert record["response_size"] == len(response.data)
+    assert record["response_body"] == response.get_json()
+
+
+@pytest.mark.parametrize("limit_enabled", [False, True])
+def test_body_limit_uses_compact_utf8_size_and_allows_exact_boundary(chat_client, monkeypatch, limit_enabled):
+    client, cache = chat_client
+    payload = {
+        "model": "gemini-4-neon", "stream": True,
+        "messages": [{"role": "user", "content": "你好" * 50}],
+    }
+    wire = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    monkeypatch.setattr(state, "chat_completions_max_body_bytes", len(wire) if limit_enabled else 0)
+    chunk = {"id": "1", "model": "gemini-4-neon", "choices": [
+        {"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"},
+    ]}
+    with mock.patch.object(openai.requests, "post", return_value=_FakeUpstreamResponse(200, chunks=[chunk])) as post:
+        response = client.post("/v1/chat/completions", json=payload)
+        assert b"[DONE]" in response.data
+    assert response.status_code == 200
+    actual_wire = post.call_args.kwargs["data"]
+    assert json.loads(actual_wire) == payload
+    assert len(actual_wire) == len(wire)
+    assert _only_record(cache)["request_size"] == len(actual_wire)
+
+
+def test_body_limit_does_not_apply_to_chat_routed_via_responses(chat_client, monkeypatch):
+    client, _ = chat_client
+    monkeypatch.setattr(state, "chat_completions_max_body_bytes", 1)
+    monkeypatch.setattr(openai, "_should_route_chat_completions_via_responses", lambda model: True)
+    with mock.patch.object(openai, "chat_completions_via_responses", return_value=("routed", 200)) as route:
+        response = client.post("/v1/chat/completions", json={"model": "test", "messages": [], "stream": True})
+    assert response.status_code == 200
+    route.assert_called_once()
+
+
+def test_runtime_body_limit_can_be_updated_and_validated(chat_client, monkeypatch):
+    client, _ = chat_client
+    monkeypatch.setattr(state, "chat_completions_max_body_bytes", 0)
+    assert client.get("/api/runtime-config").get_json()["chat_completions_max_body_bytes"] == 0
+    assert client.post("/api/runtime-config", json={"chat_completions_max_body_bytes": 4194304}).status_code == 200
+    for invalid in (-1, True, 1.5, "100", None):
+        response = client.post("/api/runtime-config", json={"chat_completions_max_body_bytes": invalid})
+        assert response.status_code == 400
+        assert state.chat_completions_max_body_bytes == 4194304
+    assert client.post("/api/runtime-config", json={"chat_completions_max_body_bytes": 0}).status_code == 200
