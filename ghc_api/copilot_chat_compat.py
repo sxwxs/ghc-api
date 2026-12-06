@@ -79,9 +79,8 @@ def chat_reasoning_opaque(signature: Any, model: str) -> Optional[str]:
 
 def attach_reasoning(message: Dict[str, Any], texts: Iterable[str], opaque: Optional[str]) -> None:
     """Set the official client's reasoning fields on an outgoing assistant message."""
-    if not opaque:
-        return
-    message["reasoning_opaque"] = opaque
+    if opaque:
+        message["reasoning_opaque"] = opaque
     text = "".join(t for t in texts if t)
     if text:
         message["reasoning_text"] = text

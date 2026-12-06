@@ -82,11 +82,9 @@ def post(base_url, headers, payload, stream, timeout):
     headers["X-Initiator"] = "agent" if any(
         message.get("role") in ("assistant", "tool") for message in chat_payload["messages"]
     ) else "user"
-    inputs = payload.get("input") if isinstance(payload.get("input"), list) else []
     headers.update(interaction_headers(
         payload.get("prompt_cache_key") if isinstance(payload.get("prompt_cache_key"), str) else None,
-        sum(1 for item in inputs if isinstance(item, dict)
-            and item.get("type", "message") == "message" and item.get("role") == "user"),
+        sum(1 for message in chat_payload["messages"] if message.get("role") == "user"),
         headers.get("X-Request-Id"),
     ))
     response = requests.post(

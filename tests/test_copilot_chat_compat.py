@@ -13,6 +13,7 @@ from unittest import mock
 
 from ghc_api.app import create_app
 from ghc_api.cache import RequestCache
+from ghc_api.gemini_responses_bridge import responses_to_chat_payload
 from ghc_api.copilot_chat_compat import (
     add_cache_breakpoints,
     build_chat_reasoning_signature,
@@ -91,6 +92,14 @@ class InteractionHeadersTest(unittest.TestCase):
         self.assertNotEqual(first["X-Interaction-Id"], interaction_headers("session-2", 1)["X-Interaction-Id"])
         self.assertNotIn("X-Interaction-Id", interaction_headers(None, 1))
 
+    def test_mixed_tool_results_and_user_text_start_a_new_turn(self):
+        prompt = {"role": "user", "content": "first"}
+        result = {"type": "tool_result", "tool_use_id": "call_1", "content": "ok"}
+        payload = {"messages": [prompt, {"role": "user", "content": [result]}]}
+        self.assertEqual(anthropic_module._count_user_turns(payload), 1)
+        payload["messages"][-1]["content"].append({"type": "text", "text": "next"})
+        self.assertEqual(anthropic_module._count_user_turns(payload), 2)
+
 
 class ReasoningCarrierTest(unittest.TestCase):
     def test_carrier_is_bound_to_model_and_chat_profile(self):
@@ -102,6 +111,24 @@ class ReasoningCarrierTest(unittest.TestCase):
         self.assertFalse(is_chat_reasoning_for(responses_carrier, MODEL))
         self.assertFalse(is_chat_reasoning_for("native-anthropic-signature", MODEL))
         self.assertIsNone(chat_reasoning_opaque(build_chat_reasoning_signature(MODEL, None), MODEL))
+
+    def test_text_only_reasoning_replays_in_both_translators(self):
+        response = translate_openai_to_anthropic({
+            "choices": [{"message": {"content": "answer", "reasoning_text": "Plan"}, "finish_reason": "stop"}],
+        }, MODEL)
+        sent = translate_anthropic_to_openai({"model": MODEL, "messages": [
+            {"role": "assistant", "content": response["content"]},
+        ]})["messages"][0]
+        self.assertEqual(sent["reasoning_text"], "Plan")
+        self.assertNotIn("reasoning_opaque", sent)
+
+        sent = responses_to_chat_payload({"model": MODEL, "input": [
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Plan"}],
+             "encrypted_content": build_chat_reasoning_signature(MODEL, None)},
+            {"type": "message", "role": "assistant", "content": "answer"},
+        ]})["messages"][0]
+        self.assertEqual(sent["reasoning_text"], "Plan")
+        self.assertNotIn("reasoning_opaque", sent)
 
     def test_strip_keeps_only_selected_carriers(self):
         own = build_chat_reasoning_signature(MODEL, "sig")
@@ -357,6 +384,23 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(assistant["tool_calls"][0]["id"], "call_9")
         self.assertEqual((assistant["reasoning_opaque"], assistant["reasoning_text"]), ("SIG-2", "plan"))
         self.assertIn("copilot_cache_control", sent["messages"][3])
+
+    def test_bridge_string_and_normalized_history_share_interaction_id(self):
+        self.post.return_value = _Upstream(chunks=[
+            {"choices": [{"delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]},
+        ])
+        request = {"model": MODEL, "stream": True, "prompt_cache_key": "conv-1", "input": "Hi"}
+        self.client.post("/v1/responses", json=request).get_data()
+        first_id = self.post.call_args.kwargs["headers"]["X-Interaction-Id"]
+        request["input"] = [
+            {"type": "message", "content": "Hi"},
+            {"type": "message", "role": "assistant", "content": "ok"},
+        ]
+        self.client.post("/v1/responses", json=request).get_data()
+        self.assertEqual(first_id, self.post.call_args.kwargs["headers"]["X-Interaction-Id"])
+        request["input"].append({"type": "message", "role": "user", "content": "next"})
+        self.client.post("/v1/responses", json=request).get_data()
+        self.assertNotEqual(first_id, self.post.call_args.kwargs["headers"]["X-Interaction-Id"])
 
     def test_bridge_attaches_trailing_reasoning_item_to_preceding_message(self):
         self.stack.enter_context(mock.patch.object(openai_module.requests, "post", self.post))

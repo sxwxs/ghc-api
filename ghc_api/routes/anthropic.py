@@ -207,7 +207,7 @@ def _count_user_turns(payload: Dict) -> int:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
         content = message.get("content")
-        if isinstance(content, list) and any(
+        if isinstance(content, list) and content and all(
             isinstance(block, dict) and block.get("type") == "tool_result" for block in content
         ):
             continue
