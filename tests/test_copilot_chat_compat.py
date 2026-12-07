@@ -112,23 +112,23 @@ class ReasoningCarrierTest(unittest.TestCase):
         self.assertFalse(is_chat_reasoning_for("native-anthropic-signature", MODEL))
         self.assertIsNone(chat_reasoning_opaque(build_chat_reasoning_signature(MODEL, None), MODEL))
 
-    def test_text_only_reasoning_replays_in_both_translators(self):
+    def test_text_only_reasoning_is_not_replayed_in_either_translator(self):
+        # The official client sends reasoning_text only together with reasoning_opaque.
         response = translate_openai_to_anthropic({
             "choices": [{"message": {"content": "answer", "reasoning_text": "Plan"}, "finish_reason": "stop"}],
         }, MODEL)
+        self.assertEqual([b["type"] for b in response["content"]], ["thinking", "text"])
         sent = translate_anthropic_to_openai({"model": MODEL, "messages": [
             {"role": "assistant", "content": response["content"]},
         ]})["messages"][0]
-        self.assertEqual(sent["reasoning_text"], "Plan")
-        self.assertNotIn("reasoning_opaque", sent)
+        self.assertEqual(sent, {"role": "assistant", "content": "answer"})
 
         sent = responses_to_chat_payload({"model": MODEL, "input": [
             {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Plan"}],
              "encrypted_content": build_chat_reasoning_signature(MODEL, None)},
             {"type": "message", "role": "assistant", "content": "answer"},
         ]})["messages"][0]
-        self.assertEqual(sent["reasoning_text"], "Plan")
-        self.assertNotIn("reasoning_opaque", sent)
+        self.assertEqual(sent, {"role": "assistant", "content": "answer"})
 
     def test_strip_keeps_only_selected_carriers(self):
         own = build_chat_reasoning_signature(MODEL, "sig")
