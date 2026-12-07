@@ -318,7 +318,7 @@ class RouteTest(unittest.TestCase):
         events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines() if line.startswith("data: ")]
         content = _content_from_events(events)
         self.assertEqual([b["type"] for b in content], ["thinking", "tool_use"])
-        first_sent = self.post.call_args.kwargs["json"]
+        first_sent = json.loads(self.post.call_args.kwargs["data"])
         first_headers = self.post.call_args.kwargs["headers"]
         # "max" is not a level Neon declares: dropped, as the official client does.
         self.assertNotIn("reasoning_effort", first_sent)
@@ -337,7 +337,7 @@ class RouteTest(unittest.TestCase):
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_1", "content": "file a"}]},
         ]
         self.client.post("/v1/messages", json=request, headers=headers).get_data()
-        sent = self.post.call_args.kwargs["json"]
+        sent = json.loads(self.post.call_args.kwargs["data"])
         second_headers = self.post.call_args.kwargs["headers"]
         self.assertEqual(sent["messages"][2]["reasoning_opaque"], "SIG-1")
         self.assertIsNone(sent["messages"][2]["content"])
