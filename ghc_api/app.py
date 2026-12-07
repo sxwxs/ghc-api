@@ -18,6 +18,7 @@ from .routes.anysearch import anysearch_bp
 from .routes.copilot_search import (
     copilot_search_bp, MCP_PATH as COPILOT_MCP_PATH,
     MAX_BODY_BYTES as COPILOT_MCP_MAX_BODY_BYTES,
+    check_copilot_mcp_upload_limit,
 )
 from .state import state
 
@@ -132,6 +133,8 @@ def create_app() -> Flask:
         raw_json = request.get_data(cache=True)
         if request.blueprint == "images":
             check_image_upload_limit()
+        elif request.blueprint == "copilot_search":
+            check_copilot_mcp_upload_limit()
         if not exceeds_max_nesting(raw_json):
             return None
 

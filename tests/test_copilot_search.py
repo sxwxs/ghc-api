@@ -168,6 +168,19 @@ class CopilotSearchMcpTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         response.get_data()
 
+    @patch("ghc_api.routes.copilot_search.requests.request")
+    def test_explicit_default_ports_are_preserved(self, send):
+        for scheme, port in (("http", 80), ("https", 443)):
+            state.copilot_mcp_allowed_hosts = [f"gateway.example:{port}"]
+            send.return_value = upstream()
+            response = self.client.post(MCP_PATH, json={}, base_url=f"{scheme}://gateway.example",
+                                        headers={"Host": f"gateway.example:{port}"})
+            self.assertEqual(response.status_code, 200)
+            response.get_data()
+            response = self.client.post(MCP_PATH, json={}, base_url=f"{scheme}://gateway.example",
+                                        headers={"Host": "gateway.example"})
+            self.assertEqual(response.status_code, 403)
+
     def test_config_allowlists_reject_invalid_entries_without_partial_updates(self):
         for key, entries in (
             ("copilot_mcp_allowed_hosts", "localhost"),
@@ -235,6 +248,21 @@ class CopilotSearchMcpTest(unittest.TestCase):
                                     content_type="application/json")
         self.assertEqual(response.status_code, 413)
         send.assert_not_called()
+
+    @patch("ghc_api.routes.copilot_search.requests.request")
+    def test_unknown_length_upload_limit(self, send):
+        with patch("ghc_api.app.COPILOT_MCP_MAX_BODY_BYTES", 32):
+            for content_type in ("application/json", "application/octet-stream"):
+                for _ in range(5):
+                    response = self.client.post(MCP_PATH, data=b' ' * 33, content_type=content_type,
+                        environ_overrides={"CONTENT_LENGTH": "", "wsgi.input_terminated": True})
+                    self.assertEqual(response.status_code, 413)
+            send.assert_not_called()
+            send.return_value = upstream()
+            response = self.client.post(MCP_PATH, data=b'{}', content_type="application/json",
+                environ_overrides={"CONTENT_LENGTH": "", "wsgi.input_terminated": True})
+            self.assertEqual(response.status_code, 200)
+            response.get_data()
 
 
 if __name__ == "__main__":

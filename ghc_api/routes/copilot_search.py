@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import requests
 from flask import Blueprint, Response, jsonify, request
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from ..api_helpers import get_copilot_base_url
 from ..state import state
@@ -79,7 +80,7 @@ def apply_copilot_mcp_config(config, target):
 
 
 def _trusted_request():
-    host = _authority(request.host)
+    host = _authority(request.headers.get("Host"))
     allowed_hosts = (_authority(item) for item in state.copilot_mcp_allowed_hosts)
     if not host or not any(allowed and allowed[0] == host[0] and
                            (allowed[1] is None or allowed[1] == host[1]) for allowed in allowed_hosts):
@@ -114,6 +115,12 @@ def _upstream_url():
 
 def _error(message, status):
     return jsonify({"error": {"message": message, "type": "copilot_web_search_error"}}), status
+
+
+def check_copilot_mcp_upload_limit():
+    # A terminated unknown-length stream can stop at the limit without raising.
+    if not request.content_length and getattr(request.stream, "is_exhausted", False):
+        raise RequestEntityTooLarge()
 
 
 def _close_upstream(upstream):
@@ -173,9 +180,12 @@ def copilot_search_mcp():
             headers[name] = value
 
     try:
+        data = request.get_data() if request.method == "POST" else None
+        if request.method == "POST":
+            check_copilot_mcp_upload_limit()
         upstream = requests.request(
             request.method, upstream_url, headers=headers,
-            data=request.get_data() if request.method == "POST" else None,
+            data=data,
             timeout=(15, 120), stream=True, allow_redirects=False,
         )
     except requests.RequestException:
