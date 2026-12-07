@@ -27,6 +27,7 @@ A Python Flask application that serves as a proxy server for GitHub Copilot API,
 - **Optional User-Token Auth**: Opt-in middleware gates LLM endpoints behind self-signup + admin-approved tokens; requests, stats, and token usage are then grouped per user
 - **Configured Upstream Proxy**: Isolated `/proxy/<profile>/v1/...` routes for config-driven OpenAI Responses, Chat Completions, and native Anthropic Messages upstreams, with private auth commands, model/header mapping, and persisted affinity routing
 - **Microsoft Web IQ**: transparent proxies for all six Web IQ v3 REST APIs and its Streamable HTTP MCP server, backed by a server-held API key
+- **Copilot web search MCP**: expose GitHub Copilot's native `web_search` to MCP clients using the gateway's existing GitHub login
 
 ## Maintenance Guides
 
@@ -485,9 +486,13 @@ the in-memory request list keeps metadata plus the record's byte offset, and
 the request browser reads details back from disk.
 
 Retention is controlled by `request_log_retention_days` (default `7`; `0`
-keeps files forever). Expired daily files and their statistics indexes are
-deleted at startup and on the first request of each new day. Only files named
-`YYYY-MM-DD.jl` are ever deleted.
+keeps files forever). At startup and on the first request of each new day,
+expired daily files are moved to `requests/.trash/<date moved>/` and deleted
+7 days later; to restore one, move it back into `requests/`. Their statistics
+indexes are rebuilt on demand, so they are deleted right away. Only files named
+`YYYY-MM-DD.jl` are ever expired, and only by the ghc-api server after it has
+loaded `config.yaml`: scripts, REPLs and tests that import `ghc_api` never
+expire anything.
 
 `save_request_to_file` is deprecated. When `request_log_retention_days` is not
 set, `save_request_to_file: true` means `0` (keep forever) and `false` means the
@@ -776,6 +781,56 @@ depth limit are rejected with HTTP 400 instead of being silently normalised. Thi
 every `/v1/messages` backend (native Anthropic, Chat Completions translation, and the
 Responses compatibility path), because an ambiguous body cannot be forwarded with a
 predictable meaning.
+
+### GitHub Copilot web search MCP
+
+`GET|POST|DELETE /v1/copilot/mcp` exposes GitHub Copilot's own `web_search` tool over
+Streamable HTTP MCP. It uses the GitHub OAuth login already held by ghc-api; no
+separate search API key is needed. The gateway forwards the tool schema, query,
+search results and MCP session headers without translating them. GitHub may
+change the tool or its results, and access depends on the account and its policy.
+
+For example, point an MCP client at `http://127.0.0.1:8313/v1/copilot/mcp`:
+
+```json
+{
+  "mcpServers": {
+    "copilot-web": {
+      "type": "http",
+      "url": "http://127.0.0.1:8313/v1/copilot/mcp"
+    }
+  }
+}
+```
+
+Pi's native MCP client can be configured with
+`pi mcp add copilot-web --url http://127.0.0.1:8313/v1/copilot/mcp --exposure direct`.
+Codex and Claude can also use this endpoint through their MCP configuration.
+If ghc-api's `enable_auth` is on, the MCP client must supply an approved
+**ghc-api user token** in its `Authorization: Bearer ...` header, like the
+other protected gateway endpoints. The GitHub credential stays in ghc-api and
+must not be put in the client configuration.
+
+The endpoint only exposes `web_search`, does not follow redirects, and forwards
+only MCP transport headers to GitHub. It permits four concurrent requests,
+with a 120-second upstream read timeout. Queries go to GitHub and may consume
+Copilot usage. Search results can include external, untrusted content.
+
+To guard against DNS rebinding, the endpoint accepts only `localhost`,
+`127.0.0.1` and `[::1]` Host headers by default. Requests without an Origin
+are allowed for native clients; browser Origins are rejected unless explicitly
+listed. Cross-site browser requests without Origin are also rejected when
+Fetch Metadata is present. For a remote deployment, configure the exact hosts
+and trusted browser origins in `config.yaml`, and enable user-token auth:
+
+```yaml
+copilot_mcp_allowed_hosts: ["localhost", "127.0.0.1", "[::1]", "gateway.example.com:443"]
+copilot_mcp_allowed_origins: ["https://client.example.com"]
+```
+
+A host entry without a port permits any port; origins match scheme, host and
+port. Wildcards are not supported. These settings apply only to this MCP route
+and do not add CORS response headers.
 
 ### Microsoft Web IQ
 
@@ -1254,6 +1309,19 @@ sudo htpasswd -B /etc/nginx/ghc-api.htpasswd alice
 - **Always set `proxy_buffering off;` and a long `proxy_read_timeout`** for any location that forwards LLM or MCP traffic — otherwise streamed responses stall or get truncated. MCP SSE responses also set `X-Accel-Buffering: no` and `Cache-Control: no-cache` defensively.
 - **The two `Authorization` schemes don't conflict**: basic-auth lives in admin `location` blocks (`Authorization: Basic ...`), user tokens live in LLM `location` blocks (`Authorization: Bearer ...`). They never coexist on the same request.
 - **For local-only single-user use without nginx**, bind ghc-api to localhost so the admin endpoints aren't reachable from the network: `ghc-api --enable-auth -a 127.0.0.1`.
+
+## Large conversations and upstream errors
+
+If a model returns an invalid request error after a long session, check its input
+token limit and the latest request's token usage in the request dashboard. Compact
+the conversation in the client or start a new session if it exceeds the model's
+context window. Request body size and input tokens are different limits.
+
+A configured upstream may return HTTP 413 for its own limits, including prompt
+data protection scans. Some clients display a generic request size limit for
+every 413; inspect the request's response body in `/requests` for the upstream's
+actual reason. Reducing the conversation may help; changing that scan limit
+requires configuration of the upstream service.
 
 ## Architecture
 

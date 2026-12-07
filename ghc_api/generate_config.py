@@ -198,7 +198,8 @@ auto_trim_excess_prompt_images: false
 
 # Every finished request is appended, untruncated, to requests/YYYY-MM-DD.jl in the
 # ghc-api config folder. The dashboard reads request and response bodies from these
-# files. Daily files older than this many days are deleted; 0 keeps them forever.
+# files. Daily files older than this many days are moved to requests/.trash/ and
+# deleted 7 days later; 0 keeps them forever.
 # Replaces the deprecated save_request_to_file. When only that legacy key is set,
 # true means 0 (keep forever) and false means the default of 7 days.
 request_log_retention_days: 7
@@ -272,6 +273,14 @@ cache_max_entries: 1000
 # web_search_proxy_endpoint: The URL of the search proxy service
 enable_web_search_proxy: false
 web_search_proxy_endpoint: "http://127.0.0.1:5002"
+
+# Copilot web search MCP: trusted incoming hosts and browser origins.
+# Defaults allow loopback hosts on any port, native clients without Origin,
+# and no browser origins. Host entries may pin a port; origins must specify
+# scheme and host (plus port when non-default). No wildcards are permitted.
+# When adding a remote host, list all desired hosts and enable user auth.
+copilot_mcp_allowed_hosts: ["localhost", "127.0.0.1", "[::1]"]
+copilot_mcp_allowed_origins: []
 
 # Microsoft Web IQ
 # ----------------

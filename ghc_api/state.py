@@ -102,6 +102,11 @@ class State:
         self.enable_web_search_proxy: bool = False
         self.web_search_proxy_endpoint: str = ""
 
+        # Copilot MCP rejects untrusted Host and browser Origin headers. A host
+        # without a port permits any port; origins must match scheme and port.
+        self.copilot_mcp_allowed_hosts: List[str] = ["localhost", "127.0.0.1", "[::1]"]
+        self.copilot_mcp_allowed_origins: List[str] = []
+
         # Microsoft Web IQ settings. The API key may be loaded directly from
         # config.yaml; it is never exposed to browser clients.
         # Internal name retained for compatibility with older integrations;
