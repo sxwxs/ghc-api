@@ -1233,6 +1233,19 @@ sudo htpasswd -B /etc/nginx/ghc-api.htpasswd alice
 - **The two `Authorization` schemes don't conflict**: basic-auth lives in admin `location` blocks (`Authorization: Basic ...`), user tokens live in LLM `location` blocks (`Authorization: Bearer ...`). They never coexist on the same request.
 - **For local-only single-user use without nginx**, bind ghc-api to localhost so the admin endpoints aren't reachable from the network: `ghc-api --enable-auth -a 127.0.0.1`.
 
+## Large conversations and upstream errors
+
+If a model returns an invalid request error after a long session, check its input
+token limit and the latest request's token usage in the request dashboard. Compact
+the conversation in the client or start a new session if it exceeds the model's
+context window. Request body size and input tokens are different limits.
+
+A configured upstream may return HTTP 413 for its own limits, including prompt
+data protection scans. Some clients display a generic request size limit for
+every 413; inspect the request's response body in `/requests` for the upstream's
+actual reason. Reducing the conversation may help; changing that scan limit
+requires configuration of the upstream service.
+
 ## Architecture
 
 - **Modular Design**: Organized into separate modules for maintainability
