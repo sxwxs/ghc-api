@@ -12,8 +12,11 @@ The route integrates through three entry points only:
 * ``post(base_url, headers, payload, stream, timeout)`` - send upstream
 
 Known limitations: no server-side state (``previous_response_id``,
-``conversation``, ``background``), function tools only, and Responses
-reasoning items (including Gemini thought signatures) are not replayed.
+``conversation``, ``background``) and function tools only.  Gemini's reasoning
+(``reasoning_text``/``reasoning_opaque``, its thought signature) is returned as
+a Responses reasoning item whose ``encrypted_content`` is a reasoning carrier,
+and replayed on the assistant message when the client sends the item back, as
+the VS Code Copilot client does on Chat Completions.
 """
 
 import copy
@@ -24,6 +27,15 @@ import uuid
 import requests
 
 from .api_helpers import is_configured_chat_completions_support_added, supports_responses_api
+from .copilot_chat_compat import (
+    add_cache_breakpoints,
+    attach_reasoning,
+    build_chat_reasoning_signature,
+    chat_reasoning_opaque,
+    interaction_headers,
+    is_chat_reasoning_for,
+    reasoning_fields,
+)
 from .state import state
 
 
@@ -65,10 +77,16 @@ def validation_error(payload):
 def post(base_url, headers, payload, stream, timeout):
     """Send a Responses payload to Chat Completions; return a Responses-shaped response."""
     chat_payload = responses_to_chat_payload(payload)
+    add_cache_breakpoints(chat_payload["messages"])
     headers = dict(headers)
     headers["X-Initiator"] = "agent" if any(
         message.get("role") in ("assistant", "tool") for message in chat_payload["messages"]
     ) else "user"
+    headers.update(interaction_headers(
+        payload.get("prompt_cache_key") if isinstance(payload.get("prompt_cache_key"), str) else None,
+        sum(1 for message in chat_payload["messages"] if message.get("role") == "user"),
+        headers.get("X-Request-Id"),
+    ))
     response = requests.post(
         f"{base_url}/chat/completions",
         headers=headers,
@@ -127,6 +145,17 @@ def responses_to_chat_payload(payload):
             )
 
     messages = []
+    model = payload.get("model")
+    # Reasoning items the bridge returned for this model, waiting for the
+    # assistant message of the same response: (summary text, opaque).
+    pending_reasoning = None
+
+    def attach_pending(message):
+        nonlocal pending_reasoning
+        if pending_reasoning and "reasoning_opaque" not in message:
+            attach_reasoning(message, [pending_reasoning[0]], pending_reasoning[1])
+        pending_reasoning = None
+
     if payload.get("instructions"):
         messages.append({"role": "system", "content": payload["instructions"]})
     inputs = payload.get("input", [])
@@ -156,6 +185,10 @@ def responses_to_chat_payload(payload):
                     "role": "system" if role == "developer" else role,
                     "content": content,
                 })
+            if role == "assistant":
+                attach_pending(messages[-1])
+            else:
+                pending_reasoning = None
         elif kind == "function_call":
             if not item.get("call_id") or not item.get("name"):
                 raise ResponsesChatRequestError("Function calls require 'call_id' and 'name'.", "input")
@@ -168,6 +201,7 @@ def responses_to_chat_payload(payload):
                 messages[-1].setdefault("tool_calls", []).append(call)
             else:
                 messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
+            attach_pending(messages[-1])
         elif kind == "function_call_output":
             if not item.get("call_id"):
                 raise ResponsesChatRequestError("Function call outputs require 'call_id'.", "input")
@@ -175,10 +209,22 @@ def responses_to_chat_payload(payload):
             if isinstance(output, list):
                 output = _chat_content(output)
             messages.append({"role": "tool", "tool_call_id": item.get("call_id"), "content": output})
+            pending_reasoning = None
         elif kind == "reasoning":
-            # Responses reasoning items are opaque backend state. The visible
-            # assistant messages and tool calls carry the conversation here.
-            continue
+            # Only reasoning this bridge produced for this model is replayed;
+            # other backends' encrypted state means nothing to Gemini.
+            encrypted = item.get("encrypted_content")
+            if not is_chat_reasoning_for(encrypted, model):
+                continue
+            summary = "".join(
+                part.get("text", "") for part in item.get("summary") or []
+                if isinstance(part, dict) and part.get("type") == "summary_text"
+            )
+            pending_reasoning = (summary, chat_reasoning_opaque(encrypted, model))
+            # The item follows its assistant output when the opaque value came
+            # after the visible output started.
+            if messages and messages[-1].get("role") == "assistant":
+                attach_pending(messages[-1])
         else:
             raise ResponsesChatRequestError(
                 f"Input item type '{kind}' is not supported by the Gemini Responses bridge.", "input",
@@ -280,6 +326,15 @@ def _finish(result, finish_reason, usage):
     result["usage"] = _usage(usage)
 
 
+def _reasoning_item(model, text, opaque):
+    """Responses reasoning item carrying Gemini's reasoning back to the client."""
+    return {
+        "id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "status": "completed",
+        "summary": [{"type": "summary_text", "text": text}] if text else [],
+        "encrypted_content": build_chat_reasoning_signature(model, opaque),
+    }
+
+
 def chat_completion_to_response(completion, payload):
     result = _response(payload)
     choices = completion.get("choices") or []
@@ -287,6 +342,9 @@ def chat_completion_to_response(completion, payload):
         raise ValueError("Upstream Chat Completions response has no choices")
     choice = choices[0]
     message = choice.get("message") or {}
+    reasoning_text, reasoning_opaque = reasoning_fields(message)
+    if reasoning_text or reasoning_opaque:
+        result["output"].append(_reasoning_item(payload["model"], reasoning_text, reasoning_opaque))
     content = []
     if message.get("content"):
         content.append({"type": "output_text", "text": message["content"], "annotations": []})
@@ -384,6 +442,8 @@ class ChatToResponsesStream:
         self.calls = {}
         self.usage = None
         self.finish_reason = None
+        self.reasoning_index = None
+        self.reasoning_opaque = None
 
     def event(self, kind, **fields):
         event = {"type": kind, "sequence_number": self.sequence, **fields}
@@ -401,6 +461,7 @@ class ChatToResponsesStream:
             if choice.get("index", 0) != 0:
                 continue
             delta = choice.get("delta") or {}
+            yield from self._reasoning(delta)
             for field in ("content", "refusal"):
                 value = delta.get(field)
                 if not value:
@@ -457,6 +518,33 @@ class ChatToResponsesStream:
             if choice.get("finish_reason"):
                 self.finish_reason = choice["finish_reason"]
 
+    def _reasoning(self, delta):
+        """Gemini reasoning becomes one reasoning item (summary text + carrier)."""
+        text, opaque = reasoning_fields(delta)
+        if opaque:
+            self.reasoning_opaque = opaque
+        if not text and not opaque:
+            return
+        if self.reasoning_index is None:
+            self.reasoning_index = len(self.response["output"])
+            item = {"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "status": "in_progress", "summary": []}
+            self.response["output"].append(item)
+            yield self.event("response.output_item.added", output_index=self.reasoning_index, item=item)
+        item = self.response["output"][self.reasoning_index]
+        if text:
+            if not item["summary"]:
+                part = {"type": "summary_text", "text": ""}
+                item["summary"].append(part)
+                yield self.event(
+                    "response.reasoning_summary_part.added", item_id=item["id"],
+                    output_index=self.reasoning_index, summary_index=0, part=part,
+                )
+            item["summary"][0]["text"] += text
+            yield self.event(
+                "response.reasoning_summary_text.delta", item_id=item["id"],
+                output_index=self.reasoning_index, summary_index=0, delta=text,
+            )
+
     def fail(self, error):
         self.response["status"] = "failed"
         self.response["error"] = {
@@ -474,7 +562,18 @@ class ChatToResponsesStream:
             return
         for index, item in enumerate(self.response["output"]):
             item["status"] = "incomplete" if self.finish_reason in ("length", "content_filter") else "completed"
-            if item["type"] == "message":
+            if item["type"] == "reasoning":
+                item["encrypted_content"] = build_chat_reasoning_signature(self.response["model"], self.reasoning_opaque)
+                for summary_index, part in enumerate(item["summary"]):
+                    yield self.event(
+                        "response.reasoning_summary_text.done", item_id=item["id"],
+                        output_index=index, summary_index=summary_index, text=part["text"],
+                    )
+                    yield self.event(
+                        "response.reasoning_summary_part.done", item_id=item["id"],
+                        output_index=index, summary_index=summary_index, part=part,
+                    )
+            elif item["type"] == "message":
                 for content_index, part in enumerate(item["content"]):
                     is_text = part["type"] == "output_text"
                     yield self.event(

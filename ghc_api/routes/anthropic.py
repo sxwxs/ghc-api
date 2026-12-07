@@ -67,6 +67,7 @@ from ..translator import (
 from ..utils import log_error_request, is_orphaned_tool_result_error, remove_orphaned_tool_results, extract_orphaned_tool_use_ids, log_tool_result_cleanup, log_connection_retry, get_client_ip, trim_excess_anthropic_images
 from ..state import state
 from ..reasoning_carrier import strip_reasoning_carriers_from_messages_payload
+from ..copilot_chat_compat import add_cache_breakpoints, interaction_headers, is_chat_reasoning_for
 from ..web_search import has_web_search_tool, is_web_search_unsupported_error, apply_web_search_fallback
 
 
@@ -197,6 +198,30 @@ def _extract_responses_session_id(
             if value is not None and str(value).strip():
                 return str(value).strip()
     return None
+
+
+def _count_user_turns(payload: Dict) -> int:
+    """User messages that are prompts rather than tool results (one per user request)."""
+    turns = 0
+    for message in payload.get("messages") or []:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, list) and content and all(
+            isinstance(block, dict) and block.get("type") == "tool_result" for block in content
+        ):
+            continue
+        turns += 1
+    return turns
+
+
+def _translated_openai_payload(anthropic_payload: Dict) -> Dict:
+    """Chat Completions body for the translated path, with the Copilot client's cache breakpoints."""
+    openai_payload = translate_anthropic_to_openai(anthropic_payload)
+    added = add_cache_breakpoints(openai_payload.get("messages") or [])
+    if added:
+        counters.incr("mod.copilot_cache_breakpoints", added)
+    return openai_payload
 
 
 def _anthropic_json_error(
@@ -1084,10 +1109,12 @@ def anthropic_messages():
             user_id=user_id,
         )
 
-    # A carrier only has meaning to a Responses backend. Strip it before the
-    # legacy chat-completions translator can turn thinking into visible text.
+    # Responses carriers and other models' reasoning have no meaning here; strip
+    # them before the translator can turn thinking into visible text. This
+    # model's own Chat Completions reasoning is replayed by the translator.
     anthropic_payload, removed_carriers = strip_reasoning_carriers_from_messages_payload(
-        anthropic_payload
+        anthropic_payload,
+        keep=lambda signature: is_chat_reasoning_for(signature, translated_model),
     )
     if removed_carriers:
         counters.incr("mod.responses_reasoning_carrier_strip", removed_carriers)
@@ -2328,9 +2355,8 @@ def handle_translated_request(anthropic_payload: Dict, request_id: str, start_ti
     cleanup_log_entry = None
 
     for attempt in range(max_retries + 1):
-        # Translate to OpenAI format; output_config is intentionally dropped here
-        # since Copilot's /chat/completions effort support is unverified.
-        openai_payload = translate_anthropic_to_openai(current_payload)
+        # Translate to OpenAI format (output_config.effort -> reasoning_effort).
+        openai_payload = _translated_openai_payload(current_payload)
         openai_request_body = _translated_chat_body(openai_payload)
         openai_request_size = len(openai_request_body)
         is_agent_call = any(
@@ -2340,6 +2366,12 @@ def handle_translated_request(anthropic_payload: Dict, request_id: str, start_ti
 
         headers = get_copilot_headers(enable_vision)
         headers["X-Initiator"] = "agent" if is_agent_call else "user"
+        # Interaction headers as the VS Code Copilot agent sends them.
+        headers.update(interaction_headers(
+            _extract_responses_session_id(request_headers, original_request_body or anthropic_payload),
+            _count_user_turns(current_payload),
+            headers.get("X-Request-Id"),
+        ))
 
         if anthropic_payload.get("stream"):
             return stream_anthropic_messages(openai_payload, headers, request_id,
@@ -2375,7 +2407,7 @@ def handle_translated_request(anthropic_payload: Dict, request_id: str, start_ti
 
         if response.ok:
             openai_response = response.json()
-            anthropic_response = translate_openai_to_anthropic(openai_response)
+            anthropic_response = translate_openai_to_anthropic(openai_response, openai_payload.get("model"))
 
             # Cache the request/response
             usage = openai_response.get("usage", {})
@@ -2528,7 +2560,7 @@ def stream_anthropic_messages(openai_payload: Dict, headers: Dict, request_id: s
     })
 
     def generate() -> Generator[str, None, None]:
-        stream_state = AnthropicStreamState()
+        stream_state = AnthropicStreamState(openai_payload.get("model", ""))
         response_chunks = []
         total_output_tokens = 0
         total_input_tokens = 0
@@ -2571,7 +2603,7 @@ def stream_anthropic_messages(openai_payload: Dict, headers: Dict, request_id: s
                     is_web_search_unsupported_error(response.status_code, response_text)):
                 print(f"[Stream Anthropic] Web search unsupported, applying search proxy fallback for request {request_id}")
                 modified_payload = apply_web_search_fallback(anthropic_payload, state.web_search_proxy_endpoint)
-                new_openai_payload = translate_anthropic_to_openai(modified_payload)
+                new_openai_payload = _translated_openai_payload(modified_payload)
                 final_openai_payload = new_openai_payload
                 new_request_body = _translated_chat_body(new_openai_payload)
                 final_request_size = len(new_request_body)
@@ -2680,7 +2712,10 @@ def stream_anthropic_messages(openai_payload: Dict, headers: Dict, request_id: s
 
         # Reconstruct the OpenAI response then translate to Anthropic format
         reconstructed_openai = reconstruct_openai_response_from_chunks(response_chunks)
-        anthropic_response = anthropic_error or (translate_openai_to_anthropic(reconstructed_openai) if reconstructed_openai else {})
+        anthropic_response = anthropic_error or (
+            translate_openai_to_anthropic(reconstructed_openai, openai_payload.get("model"))
+            if reconstructed_openai else {}
+        )
         if error_occurred and not anthropic_response:
             anthropic_response = {"error": {"type": "api_error", "message": "Stream interrupted"}}
 

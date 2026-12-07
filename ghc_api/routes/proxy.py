@@ -29,6 +29,7 @@ from ..sse import (
     ProxyChatCompletionsStreamHandler,
     ProxyResponsesStreamHandler,
 )
+from ..reasoning_carrier import strip_reasoning_carriers_from_messages_payload
 from ..state import state
 from ..utils import get_client_ip, responses_usage_counts
 
@@ -305,6 +306,14 @@ def _handle_proxy_request(profile_name: str, api_name: str):
         dynamic_headers[binding.upstream_name] = value
 
     original_request_body = copy.deepcopy(payload)
+    if api_name == "messages":
+        # Reasoning carriers are ghc-api's own thinking signatures (from the
+        # Responses and Chat Completions translations). A native Anthropic
+        # upstream would reject them as forged, e.g. after a session switches
+        # from a translated model to a configured Claude model.
+        payload, removed_carriers = strip_reasoning_carriers_from_messages_payload(payload)
+        if removed_carriers:
+            print(f"[Configured Proxy] Removed {removed_carriers} reasoning carrier block(s) before forwarding")
     request_id = str(uuid.uuid4())
     omitted_header_names = {name.lower() for name in client_headers}
     if profile.auth.type == "header_command":

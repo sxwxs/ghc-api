@@ -44,8 +44,7 @@ For models that advertise `low` and omit `none`, the OpenAI routes translate
 
 ### Gemini through the Responses API (experimental)
 
-> **Experimental.** Implemented in `ghc_api/gemini_responses_bridge.py`. Gemini 3
-> multi-turn tool use is not verified: thought signatures are not replayed.
+> **Experimental.** Implemented in `ghc_api/gemini_responses_bridge.py`.
 
 Gemini models advertised by Copilot with Chat Completions support also accept
 `POST /v1/responses` (and `/responses`). ghc-api translates requests through
@@ -57,7 +56,34 @@ The bridge supports text, image URLs, function tools and tool results, structure
 JSON output, and token usage. Send the complete conversation in `input` for each
 request. Server-side conversation state (`previous_response_id`, `conversation`),
 background execution, file inputs, and tools other than functions are unsupported
-and return HTTP 400. Responses reasoning items in replayed history are omitted.
+and return HTTP 400.
+
+Gemini's reasoning (its readable summary and the opaque thought signature) is
+returned as a reasoning item: the summary as `summary_text`, the signature in
+`encrypted_content`. When the client sends the item back, ghc-api restores it on
+the assistant message as `reasoning_text`/`reasoning_opaque`. Reasoning items from
+other backends or models are omitted.
+
+### Copilot Chat Completions conventions for translated requests
+
+When ghc-api builds the `/chat/completions` body itself (Anthropic Messages for
+non-Claude models, and the Gemini Responses bridge), it follows the VS Code
+Copilot client (`ghc_api/copilot_chat_compat.py`):
+
+- **Reasoning round trip.** Gemini's `reasoning_text` and `reasoning_opaque` reach
+  Anthropic clients as a `thinking` block whose signature is a ghc-api reasoning
+  carrier bound to the model. Sent back in history, the block becomes
+  `reasoning_text`/`reasoning_opaque` on its assistant message again; carriers are
+  removed before requests to native Anthropic models or to other models.
+- **Reasoning effort.** `output_config.effort` is sent as `reasoning_effort` when
+  the model advertises that level; other levels are dropped.
+- **Prompt cache breakpoints.** Up to four `copilot_cache_control` markers per
+  request: the last tool result of each round, the current user message, final
+  assistant answers above it, then the leading system and user messages.
+- **Interaction headers.** `X-Interaction-Type`/`OpenAI-Intent`
+  `conversation-agent`, `X-Agent-Task-Id`, and an `X-Interaction-Id` that stays
+  the same for all tool rounds of one user request (derived from the client's
+  session ID: `X-Claude-Code-Session-Id`, `metadata.user_id`, or `prompt_cache_key`).
 
 ### Responses streaming item IDs
 

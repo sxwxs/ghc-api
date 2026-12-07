@@ -6,16 +6,75 @@ import json
 import uuid
 from typing import Any, Dict, List
 
+from .copilot_chat_compat import build_chat_reasoning_signature, reasoning_fields
 from .translator import map_openai_stop_reason_to_anthropic
 
 
 class AnthropicStreamState:
     """State for translating streaming responses to Anthropic format"""
-    def __init__(self):
+    def __init__(self, model: str = ""):
         self.message_start_sent = False
         self.content_block_index = 0
         self.content_block_open = False
         self.tool_calls: Dict[int, Dict] = {}
+        # Model the request was sent to; reasoning carriers are bound to it.
+        self.model = model
+        self.thinking_open = False
+        self.reasoning_opaque = None
+        self.reasoning_opaque_signed = False
+
+
+def _close_open_block(events: List[Dict], stream_state: AnthropicStreamState) -> None:
+    if stream_state.thinking_open:
+        events.append({
+            "type": "content_block_delta",
+            "index": stream_state.content_block_index,
+            "delta": {
+                "type": "signature_delta",
+                "signature": build_chat_reasoning_signature(stream_state.model, stream_state.reasoning_opaque),
+            },
+        })
+        stream_state.reasoning_opaque_signed = stream_state.reasoning_opaque is not None
+        stream_state.thinking_open = False
+    if stream_state.content_block_open:
+        events.append({"type": "content_block_stop", "index": stream_state.content_block_index})
+        stream_state.content_block_index += 1
+        stream_state.content_block_open = False
+
+
+def _open_thinking_block(events: List[Dict], stream_state: AnthropicStreamState) -> None:
+    _close_open_block(events, stream_state)
+    events.append({
+        "type": "content_block_start",
+        "index": stream_state.content_block_index,
+        "content_block": {"type": "thinking", "thinking": "", "signature": ""},
+    })
+    stream_state.content_block_open = True
+    stream_state.thinking_open = True
+
+
+def _translate_reasoning(delta: Dict, events: List[Dict], stream_state: AnthropicStreamState) -> None:
+    """Gemini's reasoning_text/reasoning_opaque become a thinking block whose
+    signature carries the opaque value back on the next request.
+
+    Reasoning is handled before the chunk's text and tool calls: Gemini sends
+    the opaque value in the same chunk as the first tool call, so the thinking
+    block still precedes the tool_use block.
+    """
+    text, opaque = reasoning_fields(delta)
+    if opaque:
+        stream_state.reasoning_opaque = opaque
+        stream_state.reasoning_opaque_signed = False
+    if text:
+        if not stream_state.thinking_open:
+            _open_thinking_block(events, stream_state)
+        events.append({
+            "type": "content_block_delta",
+            "index": stream_state.content_block_index,
+            "delta": {"type": "thinking_delta", "thinking": text},
+        })
+    elif opaque and not stream_state.thinking_open and stream_state.content_block_index == 0 and not stream_state.content_block_open:
+        _open_thinking_block(events, stream_state)
 
 
 def translate_chunk_to_anthropic_events(chunk: Dict, stream_state: AnthropicStreamState) -> List[Dict]:
@@ -51,6 +110,10 @@ def translate_chunk_to_anthropic_events(chunk: Dict, stream_state: AnthropicStre
             },
         })
         stream_state.message_start_sent = True
+
+    _translate_reasoning(delta, events, stream_state)
+    if stream_state.thinking_open and (delta.get("content") or delta.get("tool_calls")):
+        _close_open_block(events, stream_state)
 
     # Handle text content
     if delta.get("content"):
@@ -128,12 +191,12 @@ def translate_chunk_to_anthropic_events(chunk: Dict, stream_state: AnthropicStre
 
     # Handle finish
     if choice.get("finish_reason"):
-        if stream_state.content_block_open:
-            events.append({
-                "type": "content_block_stop",
-                "index": stream_state.content_block_index,
-            })
-            stream_state.content_block_open = False
+        _close_open_block(events, stream_state)
+        if stream_state.reasoning_opaque and not stream_state.reasoning_opaque_signed:
+            # The opaque value arrived after the visible output started: carry
+            # it in a trailing empty thinking block.
+            _open_thinking_block(events, stream_state)
+            _close_open_block(events, stream_state)
 
         usage = chunk.get("usage", {})
         cached_tokens = usage.get("prompt_tokens_details", {}).get("cached_tokens", 0)
@@ -168,6 +231,8 @@ def reconstruct_openai_response_from_chunks(chunks: List[Dict]) -> Dict:
 
     # Accumulate content and tool calls
     content_parts = []
+    reasoning_parts = []
+    reasoning_opaque = None
     tool_calls: Dict[int, Dict] = {}
     finish_reason = None
     usage = {}
@@ -178,6 +243,12 @@ def reconstruct_openai_response_from_chunks(chunks: List[Dict]) -> Dict:
 
         for choice in chunk.get("choices", []):
             delta = choice.get("delta", {})
+
+            reasoning_text, opaque = reasoning_fields(delta)
+            if reasoning_text:
+                reasoning_parts.append(reasoning_text)
+            if opaque:
+                reasoning_opaque = opaque
 
             if delta.get("content"):
                 content_parts.append(delta["content"])
@@ -209,6 +280,10 @@ def reconstruct_openai_response_from_chunks(chunks: List[Dict]) -> Dict:
 
     if tool_calls:
         message["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls.keys())]
+    if reasoning_parts:
+        message["reasoning_text"] = "".join(reasoning_parts)
+    if reasoning_opaque:
+        message["reasoning_opaque"] = reasoning_opaque
 
     return {
         "id": response_id,
