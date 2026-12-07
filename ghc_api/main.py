@@ -336,6 +336,9 @@ def main():
         if 'web_search_proxy_endpoint' in config:
             state.web_search_proxy_endpoint = config['web_search_proxy_endpoint']
 
+        from .routes.copilot_search import apply_copilot_mcp_config
+        apply_copilot_mcp_config(config, state)
+
         # Load Microsoft Web IQ settings. The API key is deliberately kept in
         # server-side state and only a configured/not-configured flag reaches UI.
         if 'enable_webiq' in config:
@@ -481,6 +484,7 @@ def main():
     print(f"OpenAI Decisions API: http://{host}:{port}/v1/decisions")
     print(f"Images API: http://{host}:{port}/v1/images/generations, /v1/images/edits")
     print(f"Anthropic API: http://{host}:{port}/v1/messages")
+    print(f"Copilot web search MCP: http://{host}:{port}/v1/copilot/mcp")
     if webiq.is_configured(state):
         print(f"Web IQ v3 REST APIs: http://{host}:{port}/v3/")
         print(f"Web IQ MCP server: http://{host}:{port}/v3/mcp")

@@ -274,6 +274,14 @@ cache_max_entries: 1000
 enable_web_search_proxy: false
 web_search_proxy_endpoint: "http://127.0.0.1:5002"
 
+# Copilot web search MCP: trusted incoming hosts and browser origins.
+# Defaults allow loopback hosts on any port, native clients without Origin,
+# and no browser origins. Host entries may pin a port; origins must specify
+# scheme and host (plus port when non-default). No wildcards are permitted.
+# When adding a remote host, list all desired hosts and enable user auth.
+copilot_mcp_allowed_hosts: ["localhost", "127.0.0.1", "[::1]"]
+copilot_mcp_allowed_origins: []
+
 # Microsoft Web IQ
 # ----------------
 # Exposes transparent proxies for all Web IQ v3 REST APIs plus its Streamable
