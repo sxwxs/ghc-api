@@ -326,12 +326,11 @@ class ConfiguredProxyConfigTest(unittest.TestCase):
         profile = parse_proxy_config(config).profiles["demo-profile"]
         self.assertEqual(profile.headers, {"X-Profile": "profile"})
 
-        config["proxies"]["demo-profile"]["headers"] = {
-            "X-Profile": "one",
-            " X-Profile ": "two",
-        }
-        with self.assertRaises(ProxyConfigError):
-            parse_proxy_config(config)
+        for duplicate in (" X-Profile ", "x-profile"):
+            with self.subTest(duplicate=duplicate):
+                config["proxies"]["demo-profile"]["headers"] = {"X-Profile": "one", duplicate: "two"}
+                with self.assertRaises(ProxyConfigError):
+                    parse_proxy_config(config)
 
     def test_unspecified_model_apis_remain_enabled_by_default(self):
         config = __import__("yaml").safe_load(CONFIG)
@@ -431,6 +430,33 @@ class ConfiguredProxyAffinityTest(unittest.TestCase):
 
         self.assertEqual([name for name in headers if name.lower() == "x-route-token"], ["X-Route-Token"])
         self.assertEqual(headers["X-Route-Token"], "route-token")
+
+
+class ConfiguredProxyHeaderMergeTest(unittest.TestCase):
+    @staticmethod
+    def _headers(profile_headers, api_headers, model_headers, client_betas=()):
+        profile = parse_proxy_config({"proxies": {"demo": {
+            "headers": profile_headers,
+            "apis": {"messages": {"upstream_url": "https://gateway.example.test/messages",
+                                   "forward_anthropic_beta": True, "headers": api_headers}},
+            "models": {"demo-model": {"headers": model_headers}},
+        }}}).profiles["demo"]
+        api, model, model_api = profile.resolve("messages", "demo-model")
+        runtime = ProxyRuntime(registry=ProxyRegistry(Path("missing-config.yaml")))
+        return runtime._build_headers(
+            profile, api, model, model_api, ProxyAuthProvider(profile.auth), None, {}, client_betas,
+        )
+
+    def test_a_later_level_replaces_a_header_whatever_its_spelling(self):
+        headers = self._headers({"X-Tenant": "profile"}, {"x-tenant": "api"}, {"X-TENANT": "model"})
+        self.assertEqual({name: value for name, value in headers.items() if name.lower() == "x-tenant"},
+                         {"X-TENANT": "model"})
+
+    def test_client_betas_extend_only_the_effective_configured_value(self):
+        headers = self._headers({"anthropic-beta": "profile-only"}, {}, {"Anthropic-Beta": "model-only"},
+                                ("client-beta",))
+        self.assertEqual({name: value for name, value in headers.items() if name.lower() == "anthropic-beta"},
+                         {"anthropic-beta": "model-only,client-beta"})
 
 
 class ConfiguredProxyAuthTest(unittest.TestCase):

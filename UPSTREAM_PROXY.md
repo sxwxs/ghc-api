@@ -362,7 +362,7 @@ Outbound headers are merged in this order:
 8. Affinity header
 9. Upstream authentication
 
-Later values override earlier values, case-insensitively for steps 6–9. Authentication is applied last: a binding or affinity header with the same name cannot replace the credential. Use distinct names if the upstream needs both authentication and routing values.
+Later values override earlier values. Header names are case-insensitive: a later step replaces an earlier value whatever its spelling, and one `headers` mapping must not list the same name twice in different case. Authentication is applied last: a binding or affinity header with the same name cannot replace the credential. Use distinct names if the upstream needs both authentication and routing values.
 
 Empty string values are preserved. Static headers replaced by upstream authentication or dynamic bindings do not require their `${ENV_VAR}` placeholders to be set.
 
@@ -553,7 +553,7 @@ apis:
 ```
 
 - Off by default: a client `anthropic-beta` header is then ignored, as before.
-- When on, the client's comma-separated tokens are added after the configured ones; duplicates and empty entries are dropped. A request without the header gets the configured value unchanged.
+- When on, the client's comma-separated tokens are added after the configured value (the one steps 2–5 resolve to); duplicates and empty entries are dropped. A request without the header gets the configured value unchanged.
 - Only `anthropic-beta` is affected; other client headers are still not forwarded. The setting is accepted only on the `messages` API.
 - Every token the client sends reaches the upstream. Leave it off when an upstream rejects tokens it does not support and its clients send such tokens.
 

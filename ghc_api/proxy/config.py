@@ -185,7 +185,8 @@ def _parse_headers(value, field_name: str) -> Dict[str, str]:
         if not isinstance(name, str) or not name.strip():
             raise ProxyConfigError(f"'{field_name}' header names must be non-empty strings")
         normalized_name = name.strip()
-        if normalized_name in headers:
+        # Header names are case-insensitive, so two spellings are one header.
+        if normalized_name.lower() in {existing.lower() for existing in headers}:
             raise ProxyConfigError(f"'{field_name}' contains duplicate header '{normalized_name}'")
         if not isinstance(header_value, str):
             raise ProxyConfigError(f"'{field_name}.{normalized_name}' must be a string")

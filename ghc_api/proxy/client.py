@@ -55,7 +55,8 @@ def _merge_headers(*header_sets: Dict[str, str], overridden_names: Optional[set]
             # unused environment placeholder that could fail the request.
             if overridden_names and name.lower() in overridden_names:
                 continue
-            merged[name] = _resolve_header_value(value)
+            # A later level replaces an earlier one whatever its spelling.
+            _set_header(merged, name, _resolve_header_value(value))
     return merged
 
 
@@ -135,8 +136,8 @@ class ProxyRuntime:
         )
         if client_anthropic_betas:
             # Configured tokens stay first; the client's are added, not substituted.
-            configured = [value for name, value in headers.items() if name.lower() == "anthropic-beta"]
-            betas = _beta_tokens(*configured, *client_anthropic_betas)
+            configured = next((value for name, value in headers.items() if name.lower() == "anthropic-beta"), "")
+            betas = _beta_tokens(configured, *client_anthropic_betas)
             if betas:
                 _set_header(headers, "anthropic-beta", ",".join(betas))
         for name, value in dynamic_headers.items():
