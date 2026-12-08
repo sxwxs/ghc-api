@@ -11,6 +11,7 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
+from ghc_api.lib import upstream as upstream_lib
 from ghc_api.app import create_app
 from ghc_api.cache import RequestCache
 from ghc_api.gemini_responses_bridge import responses_to_chat_payload
@@ -22,6 +23,7 @@ from ghc_api.copilot_chat_compat import (
     is_chat_reasoning_for,
 )
 from ghc_api.reasoning_carrier import build_reasoning_carrier, strip_reasoning_carriers_from_messages_payload
+from ghc_api.paths import messages_via_chat as messages_via_chat_module
 from ghc_api.routes import anthropic as anthropic_module
 from ghc_api.routes import openai as openai_module
 from ghc_api.sse import base as base_module
@@ -290,14 +292,15 @@ class RouteTest(unittest.TestCase):
         }.items():
             self.stack.enter_context(mock.patch.object(state, field, value, create=True))
         cache = RequestCache()
-        for module in (anthropic_module, openai_module, base_module):
+        for module in (anthropic_module, messages_via_chat_module, openai_module, base_module):
+            if hasattr(module, 'handler'):
+                self.stack.enter_context(mock.patch.object(module.handler, 'cache_target', return_value=cache))
             self.stack.enter_context(mock.patch.object(module, "cache", cache))
-        for module in (anthropic_module, openai_module):
-            self.stack.enter_context(mock.patch.object(module, "ensure_copilot_token", create=True))
-            self.stack.enter_context(mock.patch.object(module, "get_copilot_base_url", return_value="https://copilot.invalid"))
-            self.stack.enter_context(mock.patch.object(module, "get_copilot_headers", side_effect=lambda *a, **k: {"X-Request-Id": "req-1"}))
+        self.stack.enter_context(mock.patch.object(upstream_lib, "ensure_copilot_token"))
+        self.stack.enter_context(mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://copilot.invalid"))
+        self.stack.enter_context(mock.patch.object(upstream_lib, "get_copilot_headers", side_effect=lambda *a, **k: {"X-Request-Id": "req-1"}))
         self.post = mock.Mock()
-        self.stack.enter_context(mock.patch.object(anthropic_module.requests, "post", self.post))
+        self.stack.enter_context(mock.patch.object(upstream_lib, "post", self.post))
         self.client = create_app().test_client()
 
     def test_claude_code_history_round_trips_neon_reasoning(self):
@@ -349,7 +352,7 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(second_headers["X-Interaction-Id"], first_headers["X-Interaction-Id"])
 
     def test_codex_bridge_round_trips_neon_reasoning(self):
-        self.stack.enter_context(mock.patch.object(openai_module.requests, "post", self.post))
+        self.stack.enter_context(mock.patch.object(upstream_lib, "post", self.post))
         self.post.return_value = _Upstream(chunks=[
             {"choices": [{"delta": {"role": "assistant", "reasoning_text": "plan"}}]},
             {"choices": [{"delta": {"reasoning_opaque": "SIG-2", "tool_calls": [
@@ -403,7 +406,7 @@ class RouteTest(unittest.TestCase):
         self.assertNotEqual(first_id, self.post.call_args.kwargs["headers"]["X-Interaction-Id"])
 
     def test_bridge_attaches_trailing_reasoning_item_to_preceding_message(self):
-        self.stack.enter_context(mock.patch.object(openai_module.requests, "post", self.post))
+        self.stack.enter_context(mock.patch.object(upstream_lib, "post", self.post))
         self.post.return_value = _Upstream(chunks=[
             {"choices": [{"delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]},
         ])

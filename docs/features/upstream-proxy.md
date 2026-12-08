@@ -21,7 +21,7 @@ GET  /proxy/models
 `GET /proxy/models` is a first-party discovery catalog used by the built-in `/chat` page. It adds the profile name and profile base URL to each public model entry without exposing upstream URLs, headers, credentials, or affinity values.
 
 Both model lists and the single-model route use the shared [model metadata
-schema](docs/MODEL_METADATA.md), including context and output limits, input
+schema](../model-metadata.md), including context and output limits, input
 types, and reasoning support. A detail response is the same object as its list
 entry. Unknown models return HTTP 404 with `error.code: "model_not_found"`.
 
@@ -52,7 +52,7 @@ The proxy configuration is deliberately separate from `config.yaml`:
 - A missing or invalid file does not prevent the existing server from starting.
 - On an invalid reload, the last valid in-memory configuration remains active.
 
-Start from [`upstream-proxies.example.yaml`](upstream-proxies.example.yaml), but keep real endpoints, credential commands, headers, and model routes outside the repository.
+Start from [`upstream-proxies.example.yaml`](../../upstream-proxies.example.yaml), but keep real endpoints, credential commands, headers, and model routes outside the repository.
 
 ## Profile configuration
 

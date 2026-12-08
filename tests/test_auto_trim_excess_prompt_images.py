@@ -5,6 +5,7 @@ from unittest import mock
 
 import pytest
 
+from ghc_api.lib import upstream as upstream_lib
 from ghc_api.api_helpers import get_model_max_prompt_images
 from ghc_api.app import create_app
 from ghc_api.cache import RequestCache
@@ -173,9 +174,9 @@ def test_get_model_max_prompt_images_reads_model_metadata(monkeypatch):
 def test_chat_completions_route_respects_auto_trim_flag(monkeypatch):
     cache = RequestCache()
     monkeypatch.setattr(openai_route, "cache", cache)
-    monkeypatch.setattr(openai_route, "ensure_copilot_token", lambda: None)
-    monkeypatch.setattr(openai_route, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
-    monkeypatch.setattr(openai_route, "get_copilot_base_url", lambda: "https://copilot.invalid")
+    monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: None)
+    monkeypatch.setattr(upstream_lib, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
+    monkeypatch.setattr(upstream_lib, "get_copilot_base_url", lambda: "https://copilot.invalid")
     monkeypatch.setattr(
         state,
         "models",
@@ -207,7 +208,7 @@ def test_chat_completions_route_respects_auto_trim_flag(monkeypatch):
 
     # Disabled by default -> all 3 images forwarded untouched
     monkeypatch.setattr(state, "auto_trim_excess_prompt_images", False)
-    with mock.patch.object(openai_route.requests, "post", return_value=_OkJsonResponse(completion)) as post:
+    with mock.patch.object(upstream_lib, "post", return_value=_OkJsonResponse(completion)) as post:
         resp = client.post("/v1/chat/completions", json=body)
     assert resp.status_code == 200
     forwarded_off = json.loads(post.call_args.kwargs["data"])
@@ -216,7 +217,7 @@ def test_chat_completions_route_respects_auto_trim_flag(monkeypatch):
     # Enabled -> trimmed to 2 newest images and counter incremented
     monkeypatch.setattr(state, "auto_trim_excess_prompt_images", True)
     before_count = counters.snapshot().get("mod.excess_prompt_images_trimmed", 0)
-    with mock.patch.object(openai_route.requests, "post", return_value=_OkJsonResponse(completion)) as post:
+    with mock.patch.object(upstream_lib, "post", return_value=_OkJsonResponse(completion)) as post:
         resp = client.post("/v1/chat/completions", json=body)
     assert resp.status_code == 200
     forwarded_on = json.loads(post.call_args.kwargs["data"])
@@ -229,9 +230,9 @@ def test_chat_completions_route_respects_auto_trim_flag(monkeypatch):
 def test_responses_route_trims_excess_images_when_enabled(monkeypatch):
     cache = RequestCache()
     monkeypatch.setattr(openai_route, "cache", cache)
-    monkeypatch.setattr(openai_route, "ensure_copilot_token", lambda: None)
-    monkeypatch.setattr(openai_route, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
-    monkeypatch.setattr(openai_route, "get_copilot_base_url", lambda: "https://copilot.invalid")
+    monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: None)
+    monkeypatch.setattr(upstream_lib, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
+    monkeypatch.setattr(upstream_lib, "get_copilot_base_url", lambda: "https://copilot.invalid")
     monkeypatch.setattr(state, "auto_trim_excess_prompt_images", True)
     monkeypatch.setattr(
         state,
@@ -257,7 +258,7 @@ def test_responses_route_trims_excess_images_when_enabled(monkeypatch):
     ok_resp = {"id": "resp-1", "object": "response", "status": "completed", "output": [], "usage": {}}
     client = create_app().test_client()
 
-    with mock.patch.object(openai_route.requests, "post", return_value=_OkJsonResponse(ok_resp)) as post:
+    with mock.patch.object(upstream_lib, "post", return_value=_OkJsonResponse(ok_resp)) as post:
         resp = client.post("/v1/responses", json=body)
     assert resp.status_code == 200
     forwarded = post.call_args.kwargs["json"]
@@ -268,11 +269,10 @@ def test_responses_route_trims_excess_images_when_enabled(monkeypatch):
 def test_anthropic_messages_route_trims_excess_images_when_enabled(monkeypatch):
     cache = RequestCache()
     monkeypatch.setattr(anthropic_route, "cache", cache)
-    monkeypatch.setattr(anthropic_route, "ensure_copilot_token", lambda: None)
-    monkeypatch.setattr(anthropic_route, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
-    monkeypatch.setattr(anthropic_route, "get_copilot_base_url", lambda: "https://copilot.invalid")
+    monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: None)
+    monkeypatch.setattr(upstream_lib, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
+    monkeypatch.setattr(upstream_lib, "get_copilot_base_url", lambda: "https://copilot.invalid")
     monkeypatch.setattr(state, "auto_trim_excess_prompt_images", True)
-    monkeypatch.setattr(state, "redirect_anthropic", False)
     monkeypatch.setattr(
         state,
         "models",
@@ -304,7 +304,7 @@ def test_anthropic_messages_route_trims_excess_images_when_enabled(monkeypatch):
     }
     client = create_app().test_client()
 
-    with mock.patch.object(anthropic_route.requests, "post", return_value=_OkJsonResponse(ok_msg)) as post:
+    with mock.patch.object(upstream_lib, "post", return_value=_OkJsonResponse(ok_msg)) as post:
         resp = client.post("/v1/messages", json=body)
     assert resp.status_code == 200
     forwarded = post.call_args.kwargs["json"]
@@ -313,8 +313,9 @@ def test_anthropic_messages_route_trims_excess_images_when_enabled(monkeypatch):
 
 
 def test_config_template_and_runtime_api_support_auto_trim_flag(tmp_path, monkeypatch):
-    gen_source = Path(__file__).resolve().parents[1] / "ghc_api" / "generate_config.py"
-    assert "auto_trim_excess_prompt_images: false" in gen_source.read_text(encoding="utf-8")
+    from ghc_api.settings import render_default_config
+
+    assert "auto_trim_excess_prompt_images: false" in render_default_config()
 
     cfg = tmp_path / "config.yaml"
     cfg.write_text("auto_trim_excess_prompt_images: true\n", encoding="utf-8")

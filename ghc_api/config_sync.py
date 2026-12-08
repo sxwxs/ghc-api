@@ -91,7 +91,7 @@ def _resolve_install_command(command: list[str]) -> tuple[list[str], Optional[st
 
 
 def _install_log_file() -> Path:
-    return Path.home() / ".ghc-api" / "code_agent_install.log"
+    return Path(get_config_dir()) / "code_agent_install.log"
 
 
 def _log_install_event(message: str) -> None:

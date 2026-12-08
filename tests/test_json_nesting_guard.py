@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest import mock
 
+from ghc_api.lib import upstream as upstream_lib
 from ghc_api.app import create_app
 from ghc_api.json_guard import MAX_JSON_NESTING_DEPTH, exceeds_max_nesting
 from ghc_api.routes import anthropic as anthropic_module
@@ -108,8 +109,8 @@ class DeepJsonRequestRejectionTests(unittest.TestCase):
             "requests.post", side_effect=AssertionError("upstream must not be reached")
         )
         with upstream, mock.patch.object(
-            openai_module, "ensure_copilot_token", create=True
-        ), mock.patch.object(anthropic_module, "ensure_copilot_token", create=True):
+            upstream_lib, "ensure_copilot_token", create=True
+        ), mock.patch.object(upstream_lib, "ensure_copilot_token", create=True):
             return self.client.post(path, data=body, content_type="application/json")
 
     def test_openai_shaped_endpoints_answer_400(self):
@@ -186,15 +187,15 @@ class DeepJsonRequestRejectionTests(unittest.TestCase):
 
     def test_shallow_request_still_reaches_the_route(self):
         with mock.patch.object(
-            openai_module, "ensure_copilot_token", create=True
+            upstream_lib, "ensure_copilot_token", create=True
         ), mock.patch.object(
             openai_module, "translate_model_name", return_value="gpt-4o"
         ), mock.patch.object(
             openai_module.cache, "add_request"
         ), mock.patch.object(
-            openai_module, "get_copilot_headers", return_value={}
+            upstream_lib, "get_copilot_headers", return_value={}
         ), mock.patch.object(
-            openai_module.requests, "post"
+            upstream_lib, "post"
         ) as post:
             post.return_value = mock.Mock(
                 status_code=200,

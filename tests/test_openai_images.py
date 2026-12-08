@@ -266,8 +266,8 @@ def test_non_chat_models_are_not_given_chat_compatibility(monkeypatch):
 @pytest.mark.parametrize("path", ["/v1/chat/completions", "/chat/completions", "/v1/messages", "/v1/responses"])
 def test_image_model_is_rejected_by_text_apis(api, path):
     client, post, _ = api
-    with mock.patch("ghc_api.routes.openai.ensure_copilot_token"), \
-         mock.patch("ghc_api.routes.anthropic.ensure_copilot_token"):
+    with mock.patch("ghc_api.lib.upstream.ensure_copilot_token"), \
+         mock.patch("ghc_api.lib.upstream.ensure_copilot_token"):
         response = client.post(path, json={"model": MODEL, "messages": [{"role": "user", "content": "draw"}]})
     assert response.status_code == 400
     post.assert_not_called()

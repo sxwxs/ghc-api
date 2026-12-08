@@ -4,7 +4,7 @@ import json
 from typing import Dict, Iterator
 
 from ..utils import responses_usage_counts
-from .base import SSEStreamHandler
+from ..sse.base import SSEStreamHandler
 
 
 class ProxyResponsesStreamHandler(SSEStreamHandler):

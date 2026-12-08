@@ -3,7 +3,7 @@
 import json
 from typing import Dict, Iterator
 
-from .base import SSEStreamHandler
+from ..sse.base import SSEStreamHandler
 
 
 class ProxyChatCompletionsStreamHandler(SSEStreamHandler):

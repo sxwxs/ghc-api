@@ -5,16 +5,16 @@ import uuid
 
 from flask import Blueprint, Response, g, request
 
-from ..anysearch import (
+from .client import (
     API_PATHS, EXTRACT_PATH, SEARCH_PATH, SUB_DOMAINS_PATH, decode_body,
     is_success, request_api, result_count, safe_query_string,
 )
-from ..anysearch_log import record_search_to_file
-from ..auth import ANONYMOUS_USER_ID, redact_auth_headers
-from ..cache import cache
-from ..counters import counters
-from ..state import state
-from ..utils import get_client_ip
+from .log import record_search_to_file
+from ...auth import ANONYMOUS_USER_ID, redact_auth_headers
+from ...cache import cache
+from ...counters import counters
+from ...state import state
+from ...utils import get_client_ip
 
 anysearch_bp = Blueprint("anysearch", __name__)
 

@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 
 import requests
 
-from .api_helpers import get_github_web_base_url
+from .lib.upstream import get_github_web_base_url
 from .config import GITHUB_OAUTH_CLIENT_ID
 from .utils import get_config_dir
 
@@ -267,7 +267,8 @@ class GitHubDeviceFlowManager:
             if not save_github_token_to_file(token):
                 raise RuntimeError("Authorization succeeded, but the token file could not be saved")
 
-            from .api_helpers import fetch_models, refresh_copilot_token
+            from .lib.models import fetch_models
+            from .lib.upstream import refresh_copilot_token
             from .state import state
 
             with state.token_lock:

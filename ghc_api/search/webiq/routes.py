@@ -29,12 +29,12 @@ from typing import Any, Optional, Tuple
 
 from flask import Blueprint, Response, g, jsonify, request, stream_with_context
 
-from ..auth import ANONYMOUS_USER_ID, redact_auth_headers
-from ..cache import cache
-from ..counters import counters
-from ..state import state
-from ..utils import get_client_ip
-from ..webiq import (
+from ...auth import ANONYMOUS_USER_ID, redact_auth_headers
+from ...cache import cache
+from ...counters import counters
+from ...state import state
+from ...utils import get_client_ip
+from .client import (
     API_PATHS,
     MCP_PATH,
     WEB_PATH,
@@ -45,7 +45,7 @@ from ..webiq import (
     result_count,
     search,
 )
-from ..webiq_log import (
+from .log import (
     STATE_CANCELLED,
     STATE_COMPLETED,
     STATE_ERROR,

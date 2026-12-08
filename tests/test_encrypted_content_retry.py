@@ -269,14 +269,14 @@ class EncryptedContentTestCase(unittest.TestCase):
     def _patched_upstream(upstream_responses):
         """Patch the upstream call stack (3.8-compatible, no parenthesized `with`)."""
         stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch("ghc_api.routes.openai.ensure_copilot_token"))
+        stack.enter_context(mock.patch("ghc_api.lib.upstream.ensure_copilot_token"))
         stack.enter_context(
-            mock.patch("ghc_api.routes.openai.get_copilot_headers", return_value={})
+            mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={})
         )
-        stack.enter_context(mock.patch("ghc_api.routes.openai.log_error_request"))
+        stack.enter_context(mock.patch("ghc_api.paths.responses_direct.log_error_request"))
         post = stack.enter_context(
             mock.patch(
-                "ghc_api.routes.openai.requests.post", side_effect=upstream_responses
+                "ghc_api.lib.upstream.post", side_effect=upstream_responses
             )
         )
         return stack, post
@@ -453,7 +453,7 @@ class EncryptedContentStreamRetryTest(EncryptedContentTestCase):
                 return result
 
             stack.enter_context(mock.patch(
-                "ghc_api.routes.openai._start_responses_post", side_effect=delayed_headers,
+                "ghc_api.paths.responses_direct._start_responses_post", side_effect=delayed_headers,
             ))
         with stack:
             response = create_app().test_client().post(

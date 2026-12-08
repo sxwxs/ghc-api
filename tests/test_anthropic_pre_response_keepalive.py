@@ -5,6 +5,7 @@ from unittest import mock
 
 from flask import Flask
 
+from ghc_api.lib import upstream as upstream_lib
 from ghc_api.cache import RequestCache
 from ghc_api.routes import anthropic as anthropic_module
 from ghc_api.sse import base as base_module
@@ -73,7 +74,7 @@ class DirectAnthropicPreResponseKeepaliveTest(unittest.TestCase):
             time.sleep(0.12)
             return self._upstream_response()
 
-        with mock.patch.object(anthropic_module.requests, "post", side_effect=slow_post):
+        with mock.patch.object(upstream_lib, "post", side_effect=slow_post):
             with self.app.test_request_context("/v1/messages", method="POST"):
                 response = anthropic_module.handle_direct_anthropic_request(
                     self._payload(),
@@ -91,7 +92,7 @@ class DirectAnthropicPreResponseKeepaliveTest(unittest.TestCase):
         self.assertIn('"type": "message_start"', body)
 
     def test_fast_upstream_headers_do_not_emit_pre_response_ping(self):
-        with mock.patch.object(anthropic_module.requests, "post", return_value=self._upstream_response()):
+        with mock.patch.object(upstream_lib, "post", return_value=self._upstream_response()):
             with self.app.test_request_context("/v1/messages", method="POST"):
                 response = anthropic_module.handle_direct_anthropic_request(
                     self._payload(),
@@ -112,7 +113,7 @@ class DirectAnthropicPreResponseKeepaliveTest(unittest.TestCase):
             time.sleep(0.12)
             return _FakeStreamResponse([b"data: [DONE]"])
 
-        with mock.patch.object(anthropic_module.requests, "post", side_effect=slow_post):
+        with mock.patch.object(upstream_lib, "post", side_effect=slow_post):
             with self.app.test_request_context("/v1/messages", method="POST"):
                 response = anthropic_module.stream_anthropic_messages(
                     openai_payload={

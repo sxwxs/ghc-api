@@ -24,11 +24,9 @@ from ..proxy.config import (
     ProxyModelConfig,
     ProxyProfileConfig,
 )
-from ..sse import (
-    ProxyAnthropicMessagesStreamHandler,
-    ProxyChatCompletionsStreamHandler,
-    ProxyResponsesStreamHandler,
-)
+from ..proxy.sse_anthropic_messages import ProxyAnthropicMessagesStreamHandler
+from ..proxy.sse_chat_completions import ProxyChatCompletionsStreamHandler
+from ..proxy.sse_responses import ProxyResponsesStreamHandler
 from ..reasoning_carrier import strip_reasoning_carriers_from_messages_payload
 from ..state import state
 from ..utils import get_client_ip, responses_usage_counts

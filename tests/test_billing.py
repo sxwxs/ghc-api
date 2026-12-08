@@ -450,3 +450,53 @@ class TestCacheProviderStats:
         snapshot = cache.get_user_provider_model_token_snapshot()
         assert ("alice", "configured_proxy", "gpt-4o") in snapshot
         assert ("alice", "copilot", "gpt-4o") not in snapshot
+
+
+class TestLegacyTokenUsageCompatibility:
+    def test_reads_legacy_home_file_alongside_config_dir_when_env_unset(self, tmp_path, monkeypatch):
+        from ghc_api import token_usage_reporter as tur
+
+        legacy_home = tmp_path / "home"
+        appdata_dir = tmp_path / "appdata"
+        (legacy_home / ".ghc-api").mkdir(parents=True)
+        appdata_dir.mkdir(parents=True)
+
+        _write_usage_file(legacy_home / ".ghc-api", [{
+            "timestamp": 1_700_000_000,
+            "models": [{"model": "gpt-4o", "request_count": 1, "input_tokens": 100, "output_tokens": 10, "total_tokens": 110}],
+        }])
+        _write_usage_file(appdata_dir, [{
+            "timestamp": 1_700_000_300,
+            "models": [{"model": "gpt-4o", "request_count": 2, "input_tokens": 200, "output_tokens": 20, "total_tokens": 220}],
+        }])
+
+        monkeypatch.delenv("GHC_API_CONFIG_DIR", raising=False)
+        monkeypatch.setattr(tur, "get_onedrive_path", lambda: None)
+        monkeypatch.setattr(tur, "get_config_dir", lambda: str(appdata_dir))
+        monkeypatch.setattr(tur.Path, "home", classmethod(lambda cls: legacy_home))
+
+        overview = tur.get_token_usage_overview(range_key="all")
+        assert len(overview["machines"]) == 1
+        assert overview["totals"]["input_tokens"] == 300
+        assert overview["totals"]["output_tokens"] == 30
+        assert overview["totals"]["request_count"] == 3
+
+    def test_respects_explicit_config_dir_env_without_reading_legacy_home(self, tmp_path, monkeypatch):
+        from ghc_api import token_usage_reporter as tur
+
+        legacy_home = tmp_path / "home"
+        isolated_dir = tmp_path / "isolated"
+        (legacy_home / ".ghc-api").mkdir(parents=True)
+        isolated_dir.mkdir(parents=True)
+
+        _write_usage_file(legacy_home / ".ghc-api", [{
+            "timestamp": 1_700_000_000,
+            "models": [{"model": "gpt-4o", "request_count": 9, "input_tokens": 999, "output_tokens": 99, "total_tokens": 1098}],
+        }])
+
+        monkeypatch.setenv("GHC_API_CONFIG_DIR", str(isolated_dir))
+        monkeypatch.setattr(tur, "get_onedrive_path", lambda: None)
+        monkeypatch.setattr(tur.Path, "home", classmethod(lambda cls: legacy_home))
+
+        assert tur._resolve_usage_files() == []
+

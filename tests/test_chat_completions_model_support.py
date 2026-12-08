@@ -232,9 +232,9 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
             b'data: {"type":"response.completed","response":{"output":[]}}',
         ]
         with (
-            mock.patch("ghc_api.routes.openai.ensure_copilot_token"),
-            mock.patch("ghc_api.routes.openai.get_copilot_headers", return_value={}),
-            mock.patch("ghc_api.routes.openai.requests.post", return_value=upstream) as post,
+            mock.patch("ghc_api.lib.upstream.ensure_copilot_token"),
+            mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={}),
+            mock.patch("ghc_api.lib.upstream.post", return_value=upstream) as post,
         ):
             response = create_app().test_client().post("/v1/chat/completions", json={
                 "model": model, "messages": [{"role": "user", "content": "Reply with OK."}],
@@ -431,7 +431,7 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         }
 
         with app.test_request_context("/v1/chat/completions"):
-            with mock.patch("ghc_api.routes.openai.requests.post", return_value=FakeResponse()):
+            with mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()):
                 response = chat_completions_via_responses(
                     payload=payload,
                     headers={},
@@ -594,7 +594,7 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         app = create_app()
 
         with app.test_request_context("/v1/chat/completions"):
-            with mock.patch("ghc_api.routes.openai.requests.post", return_value=FakeResponse()):
+            with mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()):
                 response = stream_chat_completions(
                     payload={"model": "claude-sonnet-4.6", "stream": True},
                     headers={},
@@ -640,7 +640,7 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         before = cache.request_count
 
         with app.test_request_context("/v1/chat/completions"):
-            with mock.patch("ghc_api.routes.openai.requests.post", return_value=FakeResponse()):
+            with mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()):
                 response = stream_chat_completions(
                     payload={"model": "gpt-5", "stream": True},
                     headers={},
@@ -661,6 +661,43 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         self.assertIsNotNone(entry["ttft"])
         self.assertEqual(cache.request_count, before + 1)
 
+
+
+    def test_streaming_responses_sse_error_event_emits_error_and_records_failure(self):
+        from ghc_api.cache import cache
+
+        class FakeErrorStreamResponse:
+            status_code = 200
+            ok = True
+            text = ""
+
+            def iter_lines(self):
+                yield b'data: {"type":"error","code":"rate_limit_exceeded","message":"Rate limited"}'
+
+            def close(self):
+                pass
+
+        app = create_app()
+        with app.test_request_context("/v1/chat/completions"):
+            response = stream_chat_completions_via_responses(
+                response=FakeErrorStreamResponse(),
+                request_id="req-resp-sse-err",
+                request_body="{}",
+                request_size=2,
+                start_time=0,
+                original_model="gpt-5",
+                translated_model="gpt-5",
+                chat_payload={"model": "gpt-5", "stream": True},
+                responses_payload={"model": "gpt-5", "stream": True},
+            )
+            body = "".join(response.response)
+
+        self.assertIn("rate_limit_exceeded", body)
+        self.assertIn("Rate limited", body)
+        self.assertNotIn("data: [DONE]", body)
+        entry = cache.cache["req-resp-sse-err"]
+        self.assertEqual(entry["status_code"], 500)
+        self.assertEqual(entry["state"], "error")
 
 if __name__ == "__main__":
     unittest.main()

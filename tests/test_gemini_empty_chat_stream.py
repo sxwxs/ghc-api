@@ -4,8 +4,10 @@ from unittest import mock
 import pytest
 import requests
 
+from ghc_api.lib import upstream as upstream_lib
 from ghc_api.app import create_app
 from ghc_api.cache import RequestCache
+from ghc_api.paths import chat_direct
 from ghc_api.routes import openai
 from ghc_api.state import state
 
@@ -46,7 +48,7 @@ class Upstream:
 @pytest.fixture
 def stream(monkeypatch):
     cache = RequestCache()
-    monkeypatch.setattr(openai, "cache", cache)
+    monkeypatch.setattr(chat_direct, "cache", cache)
     monkeypatch.setattr(state, "sse_keepalive_interval", 0)
     monkeypatch.setattr(state, "max_connection_retries", 3)
     app = create_app()
@@ -56,7 +58,7 @@ def stream(monkeypatch):
             monkeypatch.setattr(state, "max_connection_retries", retries)
         payload = {"model": model, "messages": [{"role": "user", "content": "Hi"}], "stream": True}
         with app.test_request_context("/v1/chat/completions"):
-            with mock.patch.object(openai.requests, "post", side_effect=responses) as post:
+            with mock.patch.object(upstream_lib, "post", side_effect=responses) as post:
                 response = openai.stream_chat_completions(
                     payload, {}, "test-request", "{}", 2, 0, model, model,
                 )

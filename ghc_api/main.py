@@ -17,20 +17,18 @@ import threading
 import traceback
 import yaml
 
-from . import __version__, webiq, anysearch
-from .anthropic_responses import WIRE_PROFILES
-from .api_helpers import resolve_ghe_endpoints
+from . import __version__, settings
+from .search.anysearch import client as anysearch
+from .search.webiq import client as webiq
+from .lib.upstream import resolve_ghe_endpoints
 from .app import create_app, initialize_app
 from .config import (
-    DEBUG,
-    model_mappings,
-    DEFAULT_MODEL_MAPPINGS,
     chat_completions_model_support,
-    DEFAULT_CHAT_COMPLETIONS_MODEL_SUPPORT,
+    model_mappings,
 )
 from .config_sync import print_sync_diff_status
 from .generate_config import generate_config_file, open_config_in_editor
-from .request_log import request_log, resolve_retention_days
+from .request_log import request_log
 from .state import state
 from .token_manager import (
     authenticate_github_device_flow,
@@ -38,7 +36,7 @@ from .token_manager import (
     get_config_dir,
     save_github_token_to_file,
 )
-from .utils import print_model_mappings, print_available_models
+from .utils import print_available_models, print_model_mappings
 
 
 def load_config(config_path: str) -> dict:
@@ -47,65 +45,15 @@ def load_config(config_path: str) -> dict:
         return yaml.safe_load(f) or {}
 
 
-def _config_bool(value, name: str) -> bool:
-    if not isinstance(value, bool):
-        raise ValueError(f"{name} must be a boolean")
-    return value
-
-
 def apply_anthropic_responses_config(config: dict) -> None:
     """Validate and apply the Responses-backed Messages settings."""
-    deprecated = sorted(
-        key for key in config
-        if str(key).startswith('anthropic_responses_replay_')
-    )
-    if deprecated:
-        print(
-            "WARNING: anthropic_responses_replay_* settings are deprecated "
-            "and ignored. Reasoning is now carried statelessly in "
-            "thinking.signature. Remove: " + ", ".join(deprecated)
-        )
-    if 'anthropic_responses_compat_mode' in config:
-        print(
-            "WARNING: anthropic_responses_compat_mode is removed and ignored. "
-            "Constructs without an exact Responses representation are always "
-            "reported in the X-GHC-Compatibility-Warnings header instead of "
-            "failing the request."
-        )
-    if 'anthropic_responses_compat_enabled' in config:
-        state.anthropic_responses_compat_enabled = _config_bool(
-            config['anthropic_responses_compat_enabled'],
-            'anthropic_responses_compat_enabled',
-        )
-    if 'anthropic_responses_wire_profile' in config:
-        profile = config['anthropic_responses_wire_profile']
-        if not isinstance(profile, str) or profile not in WIRE_PROFILES:
-            raise ValueError(
-                "anthropic_responses_wire_profile must be a registered wire profile"
-            )
-        state.anthropic_responses_wire_profile = profile
-    if 'anthropic_responses_model_profiles' in config:
-        profiles = config['anthropic_responses_model_profiles']
-        if not isinstance(profiles, dict):
-            raise ValueError(
-                "anthropic_responses_model_profiles must be a string-to-string mapping"
-            )
-        for model, profile in profiles.items():
-            if (
-                not isinstance(model, str) or not model.strip()
-                or not isinstance(profile, str) or profile not in WIRE_PROFILES
-            ):
-                raise ValueError(
-                    "anthropic_responses_model_profiles contains an invalid model/profile"
-                )
-        state.anthropic_responses_model_profiles = dict(profiles)
+    for warning in settings.apply_anthropic_responses_settings(config, state):
+        print(f"WARNING: {warning}")
 
 
 def apply_upstream_config(config: dict) -> None:
     """Apply account and upstream endpoint settings to global state."""
-    state.account_type = config.get('account_type', 'individual')
-    state.github_api_base_url = str(config.get('github_api_base_url', '') or '')
-    state.copilot_api_base_url = str(config.get('copilot_api_base_url', '') or '')
+    settings.apply_upstream_settings(config, state)
 
 
 def update_top_level_config_values(config_path: str, updates: dict[str, str]) -> None:
@@ -241,171 +189,31 @@ def main():
     if not os.path.exists(config_path):
         print(f"No config file found at {config_path}, will generate one.")
         open_config_in_editor(generate_config_file())
-    # Server defaults; a config error aborts startup instead of silently
-    # running with a half-applied configuration.
-    host = 'localhost'
-    port = 8313
-    debug = DEBUG
 
     try:
         config = load_config(config_path)
-        # Load server settings from config (can be overridden by command line)
-        host = config.get('address', 'localhost')
-        port = config.get('port', 8313)
-        debug = config.get('debug', DEBUG)
-        if 'server_threads' in config:
-            state.server_threads = max(4, int(config['server_threads']))
+        loaded = settings.load_into_state(
+            config,
+            state,
+            apply_upstream=apply_upstream_config,
+            mappings_target=model_mappings,
+            endpoint_support_target=chat_completions_model_support,
+        )
+        host = loaded.host
+        port = loaded.port
+        debug = loaded.debug
 
-        # Set account type and optional upstream URL overrides. The overrides
-        # are useful for GHE data residency, private gateways, and offline E2E benchmarks.
-        apply_upstream_config(config)
+        for warning in loaded.warnings:
+            if warning.startswith("DEPRECATED:"):
+                _print_banner(warning)
+            else:
+                print(f"WARNING: {warning}")
 
-        # Set vscode version from config
-        if 'vscode_version' in config:
-            state.vscode_version = config['vscode_version']
-
-        # Set api_version from config
-        if 'api_version' in config:
-            state.api_version = config['api_version']
-
-        # Set copilot_version from config
-        if 'copilot_version' in config:
-            state.copilot_version = config['copilot_version']
-
-        # Load content filtering settings
-        if 'system_prompt_remove' in config:
-            state.system_prompt_remove = config['system_prompt_remove'] or []
-        if 'tool_result_suffix_remove' in config:
-            state.tool_result_suffix_remove = config['tool_result_suffix_remove'] or []
-        if 'system_prompt_add' in config:
-            state.system_prompt_add = config['system_prompt_add'] or []
-
-        # Load retry settings
-        if 'max_connection_retries' in config:
-            state.max_connection_retries = config['max_connection_retries']
-        if 'upstream_read_timeout' in config:
-            state.upstream_read_timeout = int(config['upstream_read_timeout'])
-        if 'sse_keepalive_interval' in config:
-            state.sse_keepalive_interval = int(config['sse_keepalive_interval'])
-        if 'responses_pre_header_grace' in config:
-            # min(max(0.0, x), 5.0) is the whole validation story: it turns a
-            # negative value or NaN into 0 (a non-blocking poll) and inf into 5,
-            # none of which reach queue.Queue.get(timeout=...) where they would
-            # raise per request or silently disable the grace. Argument order
-            # matters: max(0.0, nan) is 0.0 but max(nan, 0.0) is nan.
-            state.responses_pre_header_grace = min(
-                max(0.0, float(config['responses_pre_header_grace'])), 5.0)
-        if 'auto_remove_encrypted_content_on_parse_error' in config:
-            state.auto_remove_encrypted_content_on_parse_error = bool(config['auto_remove_encrypted_content_on_parse_error'])
-        if 'auto_trim_excess_prompt_images' in config:
-            state.auto_trim_excess_prompt_images = bool(config['auto_trim_excess_prompt_images'])
-        state.request_log_retention_days, retention_warnings = resolve_retention_days(config)
-        for warning in retention_warnings:
-            _print_banner(f"DEPRECATED: {warning}")
-        if 'disable_onedrive_access' in config:
-            state.disable_onedrive_access = bool(config['disable_onedrive_access'])
-        if 'enable_tool_call_recovery' in config:
-            state.enable_tool_call_recovery = bool(config['enable_tool_call_recovery'])
-        apply_anthropic_responses_config(config)
-        if 'enable_responses_early_failure_retry' in config:
-            state.enable_responses_early_failure_retry = bool(config['enable_responses_early_failure_retry'])
-        if 'session_flush_interval' in config:
-            state.session_flush_interval = int(config['session_flush_interval'])
-
-        # Number of recent requests listed from memory (metadata only).
-        if 'cache_max_entries' in config:
-            state.cache_max_entries = int(config['cache_max_entries'])
-        if 'cache_max_request_size' in config:
-            _print_banner(
-                "DEPRECATED: 'cache_max_request_size' is ignored. Finished requests "
-                "no longer keep bodies in memory, and request logs are never "
-                "truncated. Remove it from config.yaml."
-            )
         from .cache import cache as _request_cache
         _request_cache.max_entries = state.cache_max_entries
 
-        # Live throughput sample ring (/live dashboard)
-        if 'perf_sample_capacity' in config:
-            state.perf_sample_capacity = int(config['perf_sample_capacity'])
         from .perf_stats import perf_stats as _perf_stats
         _perf_stats.set_capacity(state.perf_sample_capacity)
-
-        # Load web search proxy settings
-        if 'enable_web_search_proxy' in config:
-            state.enable_web_search_proxy = bool(config['enable_web_search_proxy'])
-        if 'web_search_proxy_endpoint' in config:
-            state.web_search_proxy_endpoint = config['web_search_proxy_endpoint']
-
-        from .routes.copilot_search import apply_copilot_mcp_config
-        apply_copilot_mcp_config(config, state)
-
-        # Load Microsoft Web IQ settings. The API key is deliberately kept in
-        # server-side state and only a configured/not-configured flag reaches UI.
-        if 'enable_webiq' in config:
-            state.enable_webiq_search = bool(config['enable_webiq'])
-            if (
-                'enable_webiq_search' in config
-                and bool(config['enable_webiq_search']) != state.enable_webiq_search
-            ):
-                print(
-                    "WARNING: enable_webiq takes precedence over the legacy "
-                    "enable_webiq_search setting."
-                )
-        elif 'enable_webiq_search' in config:
-            # Compatibility alias from the original Web Search-only release.
-            state.enable_webiq_search = bool(config['enable_webiq_search'])
-        if 'webiq_api_key' in config:
-            state.webiq_api_key = str(config['webiq_api_key'] or '')
-        if 'webiq_base_url' in config:
-            state.webiq_base_url = str(config['webiq_base_url'] or '')
-        if 'webiq_endpoint' in config:
-            state.webiq_endpoint = str(config['webiq_endpoint'] or '')
-        if (
-            state.webiq_endpoint
-            and not state.webiq_base_url
-            and not state.webiq_endpoint.rstrip('/').endswith(webiq.WEB_PATH)
-        ):
-            print(
-                "WARNING: the legacy webiq_endpoint is a non-standard Web "
-                "Search-only URL. Other Web IQ services will fail closed; set "
-                "webiq_base_url to route all services to the same upstream."
-            )
-        # There are no API-parameter settings on purpose: REST requests forward
-        # the client's body as received, so every default is Microsoft's.
-        if 'webiq_timeout' in config:
-            state.webiq_timeout = max(1, int(config['webiq_timeout']))
-        if 'webiq_browse_timeout' in config:
-            state.webiq_browse_timeout = max(1, int(config['webiq_browse_timeout']))
-        if 'webiq_classic_timeout' in config:
-            state.webiq_classic_timeout = max(1, int(config['webiq_classic_timeout']))
-        if 'webiq_mcp_timeout' in config:
-            state.webiq_mcp_timeout = max(1, int(config['webiq_mcp_timeout']))
-        if 'webiq_mcp_max_concurrent_streams' in config:
-            state.webiq_mcp_max_concurrent_streams = max(
-                1, int(config['webiq_mcp_max_concurrent_streams']))
-        if 'log_webiq_requests' in config:
-            state.log_webiq_requests = bool(config['log_webiq_requests'])
-
-        anysearch.apply_config(config, state)
-
-        # Load user-token auth setting
-        if 'enable_auth' in config:
-            state.enable_auth = bool(config['enable_auth'])
-
-        # Load model mappings from config
-        if 'model_mappings' in config:
-            model_mappings.load_from_config(config)
-        else:
-            # Use default mappings if not specified
-            model_mappings.load_from_config({"model_mappings": DEFAULT_MODEL_MAPPINGS})
-
-        # Load configured chat completions endpoint support
-        if 'chat_completions_model_support' in config:
-            chat_completions_model_support.load_from_config(config)
-        else:
-            chat_completions_model_support.load_from_config({
-                "chat_completions_model_support": DEFAULT_CHAT_COMPLETIONS_MODEL_SUPPORT,
-            })
 
         print(f"Loaded configuration from: {config_path}")
 
@@ -446,7 +254,7 @@ def main():
         print("       and admin APIs (/api/users/*, /api/runtime-config, /api/config-manager/*)")
         print("       are NOT auth-protected by ghc-api itself. In production, put")
         print("       a reverse proxy (e.g. nginx basic-auth) in front to gate them.")
-        print("       See README \"Production deployment\" for a sample nginx config.")
+        print("       See docs/deployment.md for a sample nginx config.")
         print("")
         print("       For local-only use, bind to 127.0.0.1: ghc-api --enable-auth -a 127.0.0.1")
         print("=" * 60 + "\n")

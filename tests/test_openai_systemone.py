@@ -92,8 +92,8 @@ DECISIONS_RESPONSE = {
 }
 
 
-@mock.patch("ghc_api.routes.openai.ensure_copilot_token")
-@mock.patch("ghc_api.routes.openai.get_copilot_headers", return_value={})
+@mock.patch("ghc_api.lib.upstream.ensure_copilot_token")
+@mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={})
 class CopilotSystemOneTests(unittest.TestCase):
     def setUp(self):
         self.saved_models = state.models
@@ -128,7 +128,7 @@ class CopilotSystemOneTests(unittest.TestCase):
             self.assertIn(path, PROTECTED_PATHS)
 
     @mock.patch("ghc_api.routes.openai.cache.add_request")
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_forwards_body_unchanged_and_records_usage(self, post, add_request, *_):
         post.return_value = FakeResponse(DECISION_RESPONSE)
 
@@ -147,7 +147,7 @@ class CopilotSystemOneTests(unittest.TestCase):
         self.assertEqual(cached["output_tokens"], 1)
 
     @mock.patch("ghc_api.routes.openai.cache.add_request")
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_uses_advertised_bare_path(self, post, _add_request, *_):
         post.return_value = FakeResponse(DECISION_RESPONSE)
 
@@ -159,7 +159,7 @@ class CopilotSystemOneTests(unittest.TestCase):
         self.assertFalse(url.endswith("/v1/systemone"))
 
     @mock.patch("ghc_api.routes.openai.cache.add_request")
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_decisions_type_without_endpoints_uses_v1_path(self, post, _add_request, *_):
         post.return_value = FakeResponse(DECISION_RESPONSE)
 
@@ -168,7 +168,7 @@ class CopilotSystemOneTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(post.call_args.args[0].endswith("/v1/systemone"))
 
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_systemone_rejects_openai_decisions_model(self, post, *_):
         # Copilot tags both decision APIs with type "decisions"; forwarding a
         # /v1/decisions model to /v1/systemone fails upstream with
@@ -182,7 +182,7 @@ class CopilotSystemOneTests(unittest.TestCase):
         post.assert_not_called()
 
     @mock.patch("ghc_api.routes.openai.cache.add_request")
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_decisions_forwards_body_unchanged_and_records_cache_usage(self, post, add_request, *_):
         post.return_value = FakeResponse(DECISIONS_RESPONSE)
 
@@ -203,7 +203,7 @@ class CopilotSystemOneTests(unittest.TestCase):
         self.assertEqual(cached["output_tokens"], 0)
 
     @mock.patch("ghc_api.routes.openai.cache.add_request")
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_bare_decisions_route(self, post, _add_request, *_):
         post.return_value = FakeResponse(DECISIONS_RESPONSE)
 
@@ -212,7 +212,7 @@ class CopilotSystemOneTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(post.call_args.args[0].endswith("/v1/decisions"))
 
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_decisions_rejects_system_one_model(self, post, *_):
         for model in ("microsoft-decision-1", "decision-type-only"):
             response = self.client.post("/v1/decisions", json={**DECISIONS_REQUEST, "model": model})
@@ -223,7 +223,7 @@ class CopilotSystemOneTests(unittest.TestCase):
             self.assertIn("/v1/systemone", error["message"])
         post.assert_not_called()
 
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_decisions_rejects_non_decision_model_and_streaming(self, post, *_):
         response = self.client.post("/v1/decisions", json={**DECISIONS_REQUEST, "model": "gpt-chat"})
         self.assertEqual(response.status_code, 400)
@@ -235,7 +235,7 @@ class CopilotSystemOneTests(unittest.TestCase):
         self.assertEqual(response.get_json()["error"]["code"], "unsupported_stream")
         post.assert_not_called()
 
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_rejects_streaming(self, post, *_):
         response = self.client.post("/v1/systemone", json={**DECISION_REQUEST, "stream": True})
 
@@ -243,7 +243,7 @@ class CopilotSystemOneTests(unittest.TestCase):
         self.assertEqual(response.get_json()["error"]["code"], "unsupported_stream")
         post.assert_not_called()
 
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_rejects_non_decision_model(self, post, *_):
         response = self.client.post("/v1/systemone", json={**DECISION_REQUEST, "model": "gpt-chat"})
 
@@ -251,7 +251,7 @@ class CopilotSystemOneTests(unittest.TestCase):
         self.assertEqual(response.get_json()["error"]["code"], "unsupported_model")
         post.assert_not_called()
 
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_rejects_missing_model(self, post, *_):
         body = dict(DECISION_REQUEST)
         body.pop("model")
@@ -263,7 +263,7 @@ class CopilotSystemOneTests(unittest.TestCase):
 
     @mock.patch("ghc_api.routes.openai.log_error_request")
     @mock.patch("ghc_api.routes.openai.cache.add_request")
-    @mock.patch("ghc_api.routes.openai.requests.post")
+    @mock.patch("ghc_api.lib.upstream.post")
     def test_upstream_validation_error_is_passed_through(self, post, add_request, log_error, *_):
         error_body = {"detail": "A request may contain at most 64 questions."}
         post.return_value = FakeResponse(error_body, status_code=422)

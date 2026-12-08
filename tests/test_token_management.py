@@ -6,7 +6,7 @@ from contextlib import redirect_stdout
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
-from ghc_api.api_helpers import refresh_copilot_token
+from ghc_api.lib.upstream import refresh_copilot_token
 from ghc_api.app import create_app, initialize_app
 from ghc_api.state import state
 from ghc_api.token_manager import (
@@ -208,7 +208,7 @@ class CopilotRefreshStatusTests(unittest.TestCase):
         for name, value in self.saved.items():
             setattr(state, name, value)
 
-    @patch("ghc_api.api_helpers.requests.get")
+    @patch("ghc_api.lib.upstream.requests.get")
     def test_success_is_recorded(self, get):
         response = Mock(ok=True)
         response.json.return_value = {"token": "copilot-token", "refresh_in": 1800}
@@ -222,8 +222,8 @@ class CopilotRefreshStatusTests(unittest.TestCase):
         self.assertIsNotNone(state.token_refresh_last_success_at)
         self.assertIsNone(state.token_refresh_last_error)
 
-    @patch("ghc_api.api_helpers.log_upstream_error")
-    @patch("ghc_api.api_helpers.requests.get")
+    @patch("ghc_api.lib.upstream.log_upstream_error")
+    @patch("ghc_api.lib.upstream.requests.get")
     def test_http_failure_is_recorded(self, get, log_upstream_error):
         get.return_value = Mock(ok=False, status_code=502, text="bad gateway")
 
@@ -272,8 +272,8 @@ class ApplicationInitializationTests(unittest.TestCase):
 
     @patch("ghc_api.token_usage_reporter.start_token_usage_reporter")
     @patch("ghc_api.token_manager.get_github_token", return_value="github-token")
-    @patch("ghc_api.api_helpers.log_upstream_error")
-    @patch("ghc_api.api_helpers.requests.get")
+    @patch("ghc_api.lib.upstream.log_upstream_error")
+    @patch("ghc_api.lib.upstream.requests.get")
     def test_startup_survives_github_502(
         self, get, log_upstream_error, _get_github_token, start_reporter
     ):

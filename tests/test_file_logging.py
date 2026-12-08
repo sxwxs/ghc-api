@@ -9,7 +9,9 @@ from unittest import mock
 
 import pytest
 
-from ghc_api import anysearch_log, file_logging, webiq_log
+from ghc_api import file_logging
+from ghc_api.search.anysearch import log as anysearch_log
+from ghc_api.search.webiq import log as webiq_log
 from ghc_api.request_log import request_log
 from ghc_api.state import state
 
