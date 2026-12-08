@@ -1,7 +1,7 @@
 """Streaming handler for configured-proxy Anthropic Messages traffic."""
 
 import json
-from typing import Dict, Iterator
+from typing import Dict, Iterator, Optional
 
 from ..sse.anthropic_direct import AnthropicDirectStreamHandler
 
@@ -23,6 +23,7 @@ class ProxyAnthropicMessagesStreamHandler(AnthropicDirectStreamHandler):
         profile_name: str,
         public_model: str,
         rewrite_model: bool,
+        record_fields: Optional[Dict] = None,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -30,6 +31,7 @@ class ProxyAnthropicMessagesStreamHandler(AnthropicDirectStreamHandler):
         self.profile_name = profile_name
         self.public_model = public_model
         self.rewrite_model = rewrite_model
+        self.record_fields = dict(record_fields or {})
 
     def forward_event(
         self, event_type: str, event: Dict, raw_data: str
@@ -56,4 +58,5 @@ class ProxyAnthropicMessagesStreamHandler(AnthropicDirectStreamHandler):
             "upstream_provider": "configured_proxy",
             "upstream_profile": self.profile_name,
             "upstream_api": "messages",
+            **self.record_fields,
         }

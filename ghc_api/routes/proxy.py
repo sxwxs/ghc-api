@@ -15,7 +15,7 @@ from flask import Blueprint, Response, g, jsonify, request
 from ..auth import ANONYMOUS_USER_ID, redact_auth_headers, require_auth
 from ..cache import cache
 from ..model_metadata import normalize_model_metadata
-from ..proxy import ProxyRequestError, ProxyRuntime
+from ..proxy import RETRY_HINT_HEADERS, ProxyRequestError, ProxyRuntime, rate_limit_headers
 from ..proxy.quota import quota_manager
 from ..proxy.config import (
     NON_STREAMING_APIS,
@@ -219,12 +219,14 @@ def _cache_non_stream(
     request_size: int,
     response_size: int,
     duration: float,
+    record_fields: Optional[Dict] = None,
 ) -> None:
     if status_code < 400:
         input_tokens, output_tokens, cache_creation, cache_read = _usage_for_api(api_name, result)
     else:
         input_tokens, output_tokens, cache_creation, cache_read = 0, 0, 0, 0
     cache.add_request(request_id, {
+        **(record_fields or {}),
         "request_headers": request_headers,
         "client_ip": client_ip,
         "original_request_body": original_request_body,
@@ -361,6 +363,7 @@ def _handle_proxy_request(profile_name: str, api_name: str):
             client_anthropic_betas=(
                 tuple(request.headers.getlist("anthropic-beta")) if api.forward_anthropic_beta else ()
             ),
+            request_id=request_id,
         )
     except ProxyRequestError as exc:
         # A read timeout means the upstream got the request and may bill it.
@@ -383,6 +386,9 @@ def _handle_proxy_request(profile_name: str, api_name: str):
     if not isinstance(translated_model, str) or not translated_model:
         translated_model = original_model
     request_size = len(json.dumps(upstream_payload).encode("utf-8"))
+    record_fields: Dict = {}
+    if upstream.rate_limit_retry is not None:
+        record_fields["upstream_rate_limit_retry"] = upstream.rate_limit_retry
 
     if use_streaming and response.ok:
         content_length = response.headers.get("Content-Length")
@@ -416,6 +422,7 @@ def _handle_proxy_request(profile_name: str, api_name: str):
             "profile_name": profile_name,
             "public_model": original_model,
             "rewrite_model": api.response_model == "public",
+            "record_fields": record_fields,
         }
         if api_name == "responses":
             return _with_client_headers(ProxyResponsesStreamHandler(**common).stream(), client_headers)
@@ -426,6 +433,14 @@ def _handle_proxy_request(profile_name: str, api_name: str):
     duration = round(time.time() - start_time, 2)
     response_content = response.content
     response_size = len(response_content)
+    if not response.ok:
+        upstream_limit_headers = rate_limit_headers(response.headers)
+        if upstream_limit_headers:
+            record_fields["upstream_rate_limit_headers"] = upstream_limit_headers
+        # Let clients that honor it wait as long as the upstream asked.
+        for name in RETRY_HINT_HEADERS:
+            if name in upstream_limit_headers:
+                client_headers[name] = upstream_limit_headers[name]
 
     if response.ok and not response_content:
         response.close()
@@ -438,7 +453,7 @@ def _handle_proxy_request(profile_name: str, api_name: str):
         _cache_non_stream(
             request_id, endpoint, profile_name, api_name, original_model,
             translated_model, original_request_body, upstream_payload, request_headers, client_ip,
-            user_id, 502, result, request_size, 0, duration,
+            user_id, 502, result, request_size, 0, duration, record_fields,
         )
         return _with_client_headers(jsonify(result), client_headers), 502
 
@@ -457,7 +472,7 @@ def _handle_proxy_request(profile_name: str, api_name: str):
     _cache_non_stream(
         request_id, endpoint, profile_name, api_name, original_model,
         translated_model, original_request_body, upstream_payload, request_headers, client_ip,
-        user_id, response.status_code, result, request_size, response_size, duration,
+        user_id, response.status_code, result, request_size, response_size, duration, record_fields,
     )
 
     if result_is_json:

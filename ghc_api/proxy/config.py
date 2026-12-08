@@ -90,6 +90,25 @@ class ProxyHeaderBinding:
     value_type: str
 
 
+# No known client waits longer than this for response headers (the Anthropic
+# and OpenAI SDK default request timeout), so a longer wait cannot help it.
+RATE_LIMIT_RETRY_MAX_TOTAL_WAIT_SECONDS = 600
+
+
+@dataclass(frozen=True)
+class ProxyRateLimitRetryConfig:
+    """Retry one exactly matched upstream error before anything reaches the client."""
+
+    status_code: int
+    # (path segments, expected value) pairs; every pair must match the JSON body.
+    body_match: Tuple[Tuple[Tuple[str, ...], object], ...]
+    max_retries: int = 8
+    initial_delay_seconds: float = 5.0
+    max_delay_seconds: float = 60.0
+    max_total_wait_seconds: float = 210.0
+    honor_retry_after: bool = True
+
+
 @dataclass(frozen=True)
 class ProxyApiConfig:
     name: str
@@ -103,6 +122,7 @@ class ProxyApiConfig:
     # Messages only: add the client's anthropic-beta tokens to the configured
     # ones, because a beta-gated body field is invalid without its token.
     forward_anthropic_beta: bool = False
+    rate_limit_retry: Optional[ProxyRateLimitRetryConfig] = None
 
 
 @dataclass(frozen=True)
@@ -340,6 +360,87 @@ def _parse_header_bindings(value, field_name: str) -> Tuple[ProxyHeaderBinding, 
     return tuple(bindings)
 
 
+_RATE_LIMIT_RETRY_KEYS = frozenset({
+    "enabled", "match", "max_retries", "initial_delay_seconds", "max_delay_seconds",
+    "max_total_wait_seconds", "honor_retry_after",
+})
+_RATE_LIMIT_MATCH_KEYS = frozenset({"status_code", "body"})
+
+
+def _reject_unknown_keys(raw: dict, allowed: frozenset, field_name: str) -> None:
+    unknown = sorted(str(key) for key in raw if key not in allowed)
+    if unknown:
+        raise ProxyConfigError(
+            f"'{field_name}' has unknown key(s): {', '.join(unknown)}; "
+            f"allowed: {', '.join(sorted(allowed))}"
+        )
+
+
+def _parse_rate_limit_retry(value, field_name: str) -> Optional[ProxyRateLimitRetryConfig]:
+    """Parse an opt-in retry rule. Typos are errors here, not silent defaults:
+    a rule that matches more than intended would retry requests the upstream
+    rejected for good."""
+    if value is None:
+        return None
+    raw = _require_mapping(value, field_name)
+    _reject_unknown_keys(raw, _RATE_LIMIT_RETRY_KEYS, field_name)
+    # A disabled rule is still validated, so enabling it later cannot
+    # invalidate the whole file.
+    enabled = _parse_bool(raw.get("enabled", True), f"{field_name}.enabled")
+
+    match = raw.get("match")
+    if not isinstance(match, dict):
+        raise ProxyConfigError(f"'{field_name}.match' is required and must be an object")
+    _reject_unknown_keys(match, _RATE_LIMIT_MATCH_KEYS, f"{field_name}.match")
+    status_code = match.get("status_code")
+    if isinstance(status_code, bool) or not isinstance(status_code, int) or not 400 <= status_code <= 599:
+        raise ProxyConfigError(f"'{field_name}.match.status_code' must be an HTTP error status (400-599)")
+    body = match.get("body")
+    if not isinstance(body, dict) or not body:
+        raise ProxyConfigError(
+            f"'{field_name}.match.body' must map at least one JSON path to its exact value"
+        )
+    body_match = []
+    for path, expected in body.items():
+        segments = tuple(path.split(".")) if isinstance(path, str) else ()
+        if not segments or any(not segment for segment in segments):
+            raise ProxyConfigError(
+                f"'{field_name}.match.body' keys must be dotted JSON paths such as error.code"
+            )
+        if not isinstance(expected, (str, int, bool)):
+            raise ProxyConfigError(
+                f"'{field_name}.match.body.{path}' must be a string, integer or boolean"
+            )
+        body_match.append((segments, expected))
+
+    initial_delay = _parse_number(
+        raw.get("initial_delay_seconds"), 5.0, f"{field_name}.initial_delay_seconds", positive=True
+    )
+    max_delay = _parse_number(
+        raw.get("max_delay_seconds"), 60.0, f"{field_name}.max_delay_seconds", positive=True
+    )
+    max_total_wait = _parse_number(
+        raw.get("max_total_wait_seconds"), 210.0, f"{field_name}.max_total_wait_seconds", positive=True
+    )
+    if max_delay < initial_delay:
+        raise ProxyConfigError(f"'{field_name}.max_delay_seconds' must be >= initial_delay_seconds")
+    if max_total_wait > RATE_LIMIT_RETRY_MAX_TOTAL_WAIT_SECONDS:
+        raise ProxyConfigError(
+            f"'{field_name}.max_total_wait_seconds' must be <= {RATE_LIMIT_RETRY_MAX_TOTAL_WAIT_SECONDS}"
+        )
+
+    config = ProxyRateLimitRetryConfig(
+        status_code=status_code,
+        body_match=tuple(body_match),
+        max_retries=_parse_positive_int(raw.get("max_retries"), 8, f"{field_name}.max_retries"),
+        initial_delay_seconds=initial_delay,
+        max_delay_seconds=max_delay,
+        max_total_wait_seconds=max_total_wait,
+        honor_retry_after=_parse_bool(raw.get("honor_retry_after", True), f"{field_name}.honor_retry_after"),
+    )
+    return config if enabled else None
+
+
 def _validate_bindings_against_affinity(
     affinity: ProxyAffinityConfig,
     apis: Dict[str, ProxyApiConfig],
@@ -425,6 +526,9 @@ def _parse_apis(value, field_name: str) -> Dict[str, ProxyApiConfig]:
                 raw.get("header_bindings"), f"{field_name}.{api_name}.header_bindings"
             ),
             forward_anthropic_beta=forward_anthropic_beta,
+            rate_limit_retry=_parse_rate_limit_retry(
+                raw.get("rate_limit_retry"), f"{field_name}.{api_name}.rate_limit_retry"
+            ),
         )
     if not apis:
         raise ProxyConfigError(f"'{field_name}' must enable at least one supported API")
