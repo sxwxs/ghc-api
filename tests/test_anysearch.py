@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 import requests
 
-from ghc_api import anysearch
+from ghc_api.search.anysearch import client as anysearch
 from ghc_api.app import PROTECTED_PATHS, create_app
 from ghc_api.auth import AuthResult
 from ghc_api.cache import cache
@@ -237,7 +237,7 @@ def test_runtime_log_switch_and_no_key_exposure(env):
 
 def test_log_failure_does_not_break_search(env, monkeypatch):
     client, _, _ = env
-    monkeypatch.setattr("ghc_api.routes.anysearch.record_search_to_file", Mock(side_effect=OSError(SECRET)))
+    monkeypatch.setattr("ghc_api.search.anysearch.routes.record_search_to_file", Mock(side_effect=OSError(SECRET)))
     assert client.post("/v1/search", json={"query": "q"}).status_code == 200
 
 

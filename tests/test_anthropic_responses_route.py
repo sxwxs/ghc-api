@@ -8,9 +8,11 @@ from unittest import mock
 
 from flask import Response
 
+from ghc_api.lib import upstream as upstream_lib
 from ghc_api.app import create_app
 from ghc_api.cache import RequestCache
 from ghc_api.reasoning_carrier import build_reasoning_carrier
+from ghc_api.paths import messages_via_responses as messages_via_responses_module
 from ghc_api.routes import anthropic as anthropic_module
 from ghc_api.sse import base as sse_base_module
 
@@ -90,7 +92,7 @@ class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
         stack = ExitStack()
         patches = {
             "ensure": stack.enter_context(
-                mock.patch.object(anthropic_module, "ensure_copilot_token")
+                mock.patch.object(upstream_lib, "ensure_copilot_token")
             ),
             "translate_model": stack.enter_context(
                 mock.patch.object(
@@ -427,8 +429,9 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
 
         self._patches = [
             mock.patch.object(anthropic_module, "cache", self.cache),
+            mock.patch.object(messages_via_responses_module, "cache", self.cache),
             mock.patch.object(sse_base_module, "cache", self.cache),
-            mock.patch.object(anthropic_module, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
             mock.patch.object(
                 anthropic_module, "translate_model_name", side_effect=lambda value: value
             ),
@@ -442,10 +445,10 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
                 create=True,
             ),
             mock.patch.object(
-                anthropic_module, "get_copilot_base_url", return_value="https://copilot.invalid"
+                upstream_lib, "get_copilot_base_url", return_value="https://copilot.invalid"
             ),
             mock.patch.object(
-                anthropic_module,
+                upstream_lib,
                 "get_copilot_headers",
                 return_value={"Authorization": "Bearer redacted"},
             ),
@@ -490,7 +493,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
 
     def test_nonstream_posts_responses_payload_and_returns_anthropic_message(self):
         upstream = _FakeResponse(self._terminal_response())
-        with mock.patch.object(anthropic_module.requests, "post", return_value=upstream) as post:
+        with mock.patch.object(upstream_lib, "post", return_value=upstream) as post:
             response = self.client.post(
                 "/v1/messages",
                 json=self._request_payload(stream=False),
@@ -537,7 +540,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
 
     def test_session_header_restores_prompt_cache_metadata(self):
         upstream = _FakeResponse(self._terminal_response())
-        with mock.patch.object(anthropic_module.requests, "post", return_value=upstream) as post:
+        with mock.patch.object(upstream_lib, "post", return_value=upstream) as post:
             response = self.client.post(
                 "/v1/messages",
                 json=self._request_payload(stream=False),
@@ -590,7 +593,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             "stream": False,
         }
         with mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             return_value=_FakeResponse(upstream_body),
         ) as post:
@@ -625,7 +628,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             {"name": "blank", "description": " ", "input_schema": {"type": "object"}},
         ]
         with mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             return_value=_FakeResponse(self._terminal_response()),
         ) as post:
@@ -658,7 +661,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             ]},
         ]
         with mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             return_value=_FakeResponse(self._terminal_response()),
         ) as post:
@@ -687,7 +690,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         payload["output_config"] = {
             "format": {"type": "json_schema", "schema": "not-an-object"}
         }
-        with mock.patch.object(anthropic_module.requests, "post") as post:
+        with mock.patch.object(upstream_lib, "post") as post:
             response = self.client.post(
                 "/v1/messages",
                 json=payload,
@@ -714,7 +717,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             *upstream_body["output"],
         ]
         with mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             return_value=_FakeResponse(upstream_body),
         ) as post:
@@ -753,7 +756,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
 
     def test_clean_response_round_trips_without_warnings(self):
         with mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             return_value=_FakeResponse(self._terminal_response()),
         ):
@@ -786,7 +789,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         """
         upstream_body = {**self._terminal_response(), "status": "future-status-private"}
         with mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             return_value=_FakeResponse(upstream_body),
         ):
@@ -857,7 +860,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         ]
         upstream = _FakeResponse({}, lines=lines)
 
-        with mock.patch.object(anthropic_module.requests, "post", return_value=upstream) as post:
+        with mock.patch.object(upstream_lib, "post", return_value=upstream) as post:
             response = self.client.post(
                 "/v1/messages", json=self._request_payload(stream=True)
             )
@@ -924,7 +927,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         with mock.patch.object(
             anthropic_module.state, "max_connection_retries", 1
         ), mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             side_effect=[first, second],
         ) as post:
@@ -968,9 +971,9 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         with mock.patch.object(
             anthropic_module.state, "max_connection_retries", 1
         ), mock.patch.object(
-            anthropic_module, "get_copilot_headers", side_effect=fresh_headers
+            upstream_lib, "get_copilot_headers", side_effect=fresh_headers
         ), mock.patch.object(
-            anthropic_module.requests, "post", side_effect=posts
+            upstream_lib, "post", side_effect=posts
         ) as post:
             response = self.client.post(
                 "/v1/messages", json=self._request_payload(stream=False)
@@ -1020,9 +1023,9 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         ), mock.patch.object(
             anthropic_module.state, "responses_pre_header_grace", 0.05
         ), mock.patch.object(
-            anthropic_module, "get_copilot_headers", side_effect=fresh_headers
+            upstream_lib, "get_copilot_headers", side_effect=fresh_headers
         ), mock.patch.object(
-            anthropic_module.requests, "post", side_effect=slow_then_fail
+            upstream_lib, "post", side_effect=slow_then_fail
         ) as post:
             response = self.client.post(
                 "/v1/messages", json=self._request_payload(stream=True)
@@ -1053,7 +1056,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         with mock.patch.object(
             anthropic_module.state, "sse_keepalive_interval", 0.05
         ), mock.patch.object(
-            anthropic_module.requests, "post", side_effect=slow_post
+            upstream_lib, "post", side_effect=slow_post
         ) as post:
             response = self.client.post(
                 "/v1/messages", json=self._request_payload(stream=True)
@@ -1092,11 +1095,11 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         ), mock.patch.object(
             anthropic_module.state, "max_connection_retries", 1
         ), mock.patch.object(
-            anthropic_module.time, "sleep", return_value=None
+            messages_via_responses_module.time, "sleep", return_value=None
         ), mock.patch.object(
-            anthropic_module, "log_connection_retry"
+            messages_via_responses_module, "log_connection_retry"
         ) as retry_log, mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             side_effect=post_with_slow_first_failure,
         ):
@@ -1140,7 +1143,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         ), mock.patch.object(
             anthropic_module.state, "responses_pre_header_grace", 0.02
         ), mock.patch.object(
-            anthropic_module.requests, "post", side_effect=slow_post
+            upstream_lib, "post", side_effect=slow_post
         ):
             response = self.client.post(
                 "/v1/messages",
@@ -1174,7 +1177,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         with mock.patch.object(
             anthropic_module.state, "sse_keepalive_interval", 0.02
         ), mock.patch.object(
-            anthropic_module.requests, "post", side_effect=delayed_post
+            upstream_lib, "post", side_effect=delayed_post
         ) as post:
             response = self.client.post(
                 "/v1/messages",
@@ -1228,7 +1231,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         with mock.patch.object(
             anthropic_module.state, "sse_keepalive_interval", 0.02
         ), mock.patch.object(
-            anthropic_module.requests, "post", side_effect=delayed_post
+            upstream_lib, "post", side_effect=delayed_post
         ):
             response = self.client.post(
                 "/v1/messages",
@@ -1278,7 +1281,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             ("data: " + json.dumps(event, separators=(",", ":"))).encode()
             for event in (upstream_event, terminal)
         ])
-        with mock.patch.object(anthropic_module.requests, "post", return_value=upstream):
+        with mock.patch.object(upstream_lib, "post", return_value=upstream):
             response = self.client.post(
                 "/v1/messages", json=self._request_payload(stream=True)
             )
@@ -1317,7 +1320,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         upstream = _FakeResponse({}, lines=[
             ("data: " + json.dumps(upstream_event, separators=(",", ":"))).encode()
         ])
-        with mock.patch.object(anthropic_module.requests, "post", return_value=upstream):
+        with mock.patch.object(upstream_lib, "post", return_value=upstream):
             response = self.client.post(
                 "/v1/messages", json=self._request_payload(stream=True)
             )
@@ -1342,7 +1345,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         upstream = _RaisingStreamResponse(
             anthropic_module.requests.exceptions.ReadTimeout("PRIVATE-UPSTREAM-DETAIL")
         )
-        with mock.patch.object(anthropic_module.requests, "post", return_value=upstream):
+        with mock.patch.object(upstream_lib, "post", return_value=upstream):
             response = self.client.post(
                 "/v1/messages", json=self._request_payload(stream=True)
             )
@@ -1360,7 +1363,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             {"error": {"message": "fixture rate limit", "type": "rate_limit"}},
             status_code=429,
         )
-        with mock.patch.object(anthropic_module.requests, "post", return_value=upstream):
+        with mock.patch.object(upstream_lib, "post", return_value=upstream):
             response = self.client.post(
                 "/v1/messages", json=self._request_payload(stream=False)
             )
@@ -1382,7 +1385,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
     def test_non_boolean_stream_is_rejected_before_upstream(self):
         payload = self._request_payload(stream=False)
         payload["stream"] = "false"
-        with mock.patch.object(anthropic_module.requests, "post") as post:
+        with mock.patch.object(upstream_lib, "post") as post:
             response = self.client.post("/v1/messages", json=payload)
 
         self.assertEqual(response.status_code, 400)
@@ -1392,7 +1395,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
     def test_null_messages_is_rejected_before_upstream_in_compatibility_mode(self):
         payload = self._request_payload(stream=False)
         payload["messages"] = None
-        with mock.patch.object(anthropic_module.requests, "post") as post:
+        with mock.patch.object(upstream_lib, "post") as post:
             response = self.client.post("/v1/messages", json=payload)
 
         self.assertEqual(response.status_code, 400)
@@ -1417,7 +1420,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             "private_value": secret,
         }]
         with mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             return_value=_FakeResponse(terminal),
         ):
@@ -1446,7 +1449,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         payload["system"] = secret
         payload["metadata"] = {"user_id": secret}
         upstream = _FakeResponse(self._terminal_response())
-        with mock.patch.object(anthropic_module.requests, "post", return_value=upstream):
+        with mock.patch.object(upstream_lib, "post", return_value=upstream):
             response = self.client.post(
                 "/v1/messages",
                 json=payload,
@@ -1473,7 +1476,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
     def test_unknown_beta_warns_but_still_serves_the_request(self):
         unknown_beta = "future-private-beta-fixture-value"
         with mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             return_value=_FakeResponse(self._terminal_response()),
         ) as post:
@@ -1531,7 +1534,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         }
 
         with mock.patch.object(
-            anthropic_module.requests,
+            upstream_lib,
             "post",
             side_effect=[_FakeResponse(first_terminal), _FakeResponse(second_terminal)],
         ) as post:

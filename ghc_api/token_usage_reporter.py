@@ -17,6 +17,7 @@ from typing import Dict, Tuple
 
 from .cache import cache
 from .config_sync import get_agent_root, get_onedrive_path
+from .utils import get_config_dir
 
 
 ANONYMOUS_USER_ID = "anonymous"
@@ -43,7 +44,7 @@ class TokenUsageReporter:
         agent_root = get_agent_root()
         if agent_root:
             return agent_root / "token_usage.jl"
-        return Path.home() / ".ghc-api" / "token_usage.jl"
+        return Path(get_config_dir()) / "token_usage.jl"
 
     def _run(self) -> None:
         while not self._stop_event.wait(self.interval_seconds):
@@ -205,7 +206,7 @@ def _resolve_usage_files() -> list[tuple[str, Path]]:
     if files:
         return files
 
-    local_file = Path.home() / ".ghc-api" / "token_usage.jl"
+    local_file = Path(get_config_dir()) / "token_usage.jl"
     if local_file.exists() and local_file.is_file():
         return [(_local_machine_name(), local_file)]
     return []

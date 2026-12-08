@@ -27,11 +27,11 @@ from ghc_api.app import create_app
 from ghc_api.auth import REDACTED_HEADERS, redact_auth_headers
 from ghc_api.cache import cache
 from ghc_api.counters import counters
-from ghc_api.routes import webiq as webiq_routes
-from ghc_api.routes.webiq import REQUEST_LIST_MODEL, SEARCH_PATH
+from ghc_api.search.webiq import routes as webiq_routes
+from ghc_api.search.webiq.routes import REQUEST_LIST_MODEL, SEARCH_PATH
 from ghc_api.state import state
-from ghc_api.webiq import MCP_PATH, WebIQError
-from ghc_api.webiq_log import log_dir, record_search_to_file
+from ghc_api.search.webiq.client import MCP_PATH, WebIQError
+from ghc_api.search.webiq.log import log_dir, record_search_to_file
 
 
 def upstream_response(status=200, body=b'{"webResults": []}', headers=None):
@@ -96,7 +96,7 @@ class FileLoggingTest(IsolatedConfigDirTest):
 class RouteLoggingTest(IsolatedConfigDirTest):
     """Every call to the search endpoint is recorded, success or failure."""
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_successful_search_is_recorded_in_full(self, search_mock):
         body = (b'{"webResults":[{"title":"t","url":"u","content":"c"}],'
                 b'"traceId":"trace-1"}')
@@ -120,7 +120,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         self.assertEqual(entry["user_id"], "anonymous")
         self.assertIsInstance(entry["duration_ms"], int)
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_other_rest_services_use_their_own_endpoint_model_and_count(self, search_mock):
         search_mock.return_value = upstream_response(
             200, b'{"newsResults":[{"title":"a"},{"title":"b"}]}')
@@ -136,7 +136,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         self.assertEqual(item["model"], "webiq_news")
         self.assertEqual(item["endpoint"], "/v3/search/news")
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_browse_records_its_url_instead_of_an_empty_query(self, search_mock):
         search_mock.return_value = upstream_response(200, b'{"title":"Example"}')
 
@@ -147,7 +147,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         self.assertEqual(entry["url"], "https://example.com")
         self.assertIsNone(entry["query"])
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_upstream_failure_is_recorded_with_its_body(self, search_mock):
         search_mock.return_value = upstream_response(
             429, b'{"error":{"code":"TooManyRequests"}}')
@@ -162,9 +162,9 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         self.assertEqual(entry["response_body"], {"error": {"code": "TooManyRequests"}})
         self.assertIsNone(entry["result_count"])
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_local_failure_is_recorded_without_an_upstream_status(self, search_mock):
-        from ghc_api.webiq import WebIQError
+        from ghc_api.search.webiq.client import WebIQError
         search_mock.side_effect = WebIQError("not configured", 503)
 
         res = self.client.post(SEARCH_PATH, json={"query": "python"})
@@ -176,7 +176,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         # None, not 0: the request never reached upstream at all.
         self.assertIsNone(entry["upstream"]["status_code"])
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_rejected_server_key_retains_the_upstream_status(self, search_mock):
         search_mock.side_effect = WebIQError(
             "bad server key", 503, upstream_status=401)
@@ -188,7 +188,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         self.assertEqual(entry["status_code"], 503)
         self.assertEqual(entry["upstream"]["status_code"], 401)
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_a_malformed_body_is_still_logged(self, search_mock):
         """Nothing validates the body locally, so logging cannot assume JSON."""
         search_mock.return_value = upstream_response(400, b"query is required")
@@ -205,7 +205,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
     def test_the_servers_api_key_is_never_recorded(self):
         with mock.patch.object(state, "enable_webiq_search", True), \
                 mock.patch.object(state, "webiq_api_key", "super-secret"), \
-                mock.patch("ghc_api.webiq.requests.post") as post:
+                mock.patch("ghc_api.search.webiq.client.requests.post") as post:
             post.return_value = upstream_response()
 
             res = self.client.post(SEARCH_PATH, json={"query": "python"})
@@ -215,7 +215,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         self.assertNotIn("super-secret", json.dumps(cache.get_recent_requests(5)))
         self.assertEqual(post.call_args.kwargs["headers"]["x-apikey"], "super-secret")
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_a_clients_own_api_key_is_redacted(self, search_mock):
         """A client that "only changed the base URL" still sends x-apikey.
 
@@ -237,7 +237,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         redacted = redact_auth_headers({"X-Apikey": "k", "X-Api-Key": "k", "Api-Key": "k"})
         self.assertEqual(set(redacted.values()), {"***REDACTED***"})
 
-    @mock.patch("ghc_api.routes.webiq.mcp_request")
+    @mock.patch("ghc_api.search.webiq.routes.mcp_request")
     def test_mcp_is_audited_without_persisting_stream_bodies(self, mcp_mock):
         before_stats = cache.get_stats()
         before_model_count = before_stats["model_stats"].get(
@@ -296,7 +296,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
             before_endpoint_count + 1,
         )
 
-    @mock.patch("ghc_api.routes.webiq.mcp_request")
+    @mock.patch("ghc_api.search.webiq.routes.mcp_request")
     def test_interrupted_mcp_stream_is_audited_as_error(self, mcp_mock):
         upstream = upstream_response(200, headers={
             "content-type": "text/event-stream",
@@ -320,7 +320,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         self.assertNotIn("webiq.mcp", counters.snapshot())
         self.assertEqual(webiq_routes._mcp_stream_limiter.active(), 0)
 
-    @mock.patch("ghc_api.routes.webiq.mcp_request")
+    @mock.patch("ghc_api.search.webiq.routes.mcp_request")
     def test_client_disconnect_is_audited_as_cancelled(self, mcp_mock):
         upstream = upstream_response(200, headers={
             "content-type": "text/event-stream",
@@ -344,7 +344,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         self.assertEqual(webiq_routes._mcp_stream_limiter.active(), 0)
 
     @mock.patch(
-        "ghc_api.routes.webiq.mcp_request",
+        "ghc_api.search.webiq.routes.mcp_request",
         side_effect=WebIQError("not configured", 503),
     )
     def test_mcp_local_failure_has_its_own_error_and_audit_record(self, _mcp):
@@ -358,7 +358,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
         self.assertEqual(entry["error"], "not configured")
 
     @mock.patch(
-        "ghc_api.routes.webiq.mcp_request",
+        "ghc_api.search.webiq.routes.mcp_request",
         side_effect=WebIQError("bad server key", 503, upstream_status=403),
     )
     def test_mcp_rejected_server_key_retains_upstream_status(self, _mcp):
@@ -373,7 +373,7 @@ class RouteLoggingTest(IsolatedConfigDirTest):
 class RequestListTest(IsolatedConfigDirTest):
     """A search is a request like any other, and shows up in the shared views."""
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_search_shows_up_in_the_request_list(self, search_mock):
         search_mock.return_value = upstream_response(
             200, b'{"webResults":[{"title":"t","url":"u","content":"c"}]}')
@@ -389,7 +389,7 @@ class RequestListTest(IsolatedConfigDirTest):
         self.assertEqual(items[0]["input_tokens"], 0)
         self.assertEqual(items[0]["output_tokens"], 0)
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_detail_view_carries_both_bodies(self, search_mock):
         search_mock.return_value = upstream_response(
             200, b'{"webResults":[{"title":"t","url":"u","content":"c"}]}')
@@ -401,7 +401,7 @@ class RequestListTest(IsolatedConfigDirTest):
         self.assertEqual(detail["request_body"], {"query": "python"})
         self.assertEqual(detail["response_body"]["webResults"][0]["title"], "t")
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_failed_search_is_listed_as_an_error(self, search_mock):
         search_mock.return_value = upstream_response(429, b'{"error":"slow down"}')
 
@@ -411,7 +411,7 @@ class RequestListTest(IsolatedConfigDirTest):
         self.assertEqual(items[0]["state"], "error")
         self.assertEqual(items[0]["status_code"], 429)
 
-    @mock.patch("ghc_api.routes.webiq.search")
+    @mock.patch("ghc_api.search.webiq.routes.search")
     def test_search_is_findable_by_full_text(self, search_mock):
         search_mock.return_value = upstream_response(
             200, b'{"webResults":[{"title":"Zebra facts","url":"u","content":"c"}]}')

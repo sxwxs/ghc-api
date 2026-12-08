@@ -16,7 +16,7 @@ from uuid import UUID
 
 import requests
 
-from .webiq import passthrough_headers
+from ...lib.http import passthrough_headers
 
 API_BASE_URL = "https://api.anysearch.com"
 SEARCH_PATH = "/v1/search"

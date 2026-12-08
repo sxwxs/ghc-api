@@ -4,6 +4,8 @@ from unittest import mock
 import pytest
 from flask import Flask, Response
 
+from ghc_api.lib import upstream as upstream_lib
+from ghc_api.paths import chat_direct, responses_direct
 from ghc_api.routes import openai
 
 
@@ -11,10 +13,10 @@ from ghc_api.routes import openai
 def client(monkeypatch):
     app = Flask(__name__)
     app.register_blueprint(openai.openai_bp)
-    monkeypatch.setattr(openai, "ensure_copilot_token", mock.Mock())
-    monkeypatch.setattr(openai, "get_copilot_headers", mock.Mock(return_value={}))
+    monkeypatch.setattr(upstream_lib, "ensure_copilot_token", mock.Mock())
+    monkeypatch.setattr(upstream_lib, "get_copilot_headers", mock.Mock(return_value={}))
     monkeypatch.setattr(
-        openai, "get_copilot_base_url", lambda: "https://upstream.test"
+        upstream_lib, "get_copilot_base_url", lambda: "https://upstream.test"
     )
     monkeypatch.setattr(openai, "supports_responses_api", lambda model: True)
     monkeypatch.setattr(openai, "translate_model_name", lambda model: model)
@@ -23,12 +25,15 @@ def client(monkeypatch):
     )
     monkeypatch.setattr(openai.state, "max_connection_retries", 0)
     monkeypatch.setattr(openai.state, "sse_keepalive_interval", 0)
-    monkeypatch.setattr(openai.cache, "add_request", mock.Mock())
+    add_req = mock.Mock()
+    monkeypatch.setattr(openai.cache, "add_request", add_req)
+    monkeypatch.setattr(chat_direct.cache, "add_request", add_req)
+    monkeypatch.setattr(responses_direct.cache, "add_request", add_req)
     upstream = mock.Mock(
         status_code=200, ok=True, text='{"id":"test","usage":{}}'
     )
     upstream.json.return_value = {"id": "test", "usage": {}}
-    monkeypatch.setattr(openai.requests, "post", mock.Mock(return_value=upstream))
+    monkeypatch.setattr(upstream_lib, "post", mock.Mock(return_value=upstream))
     return app.test_client()
 
 
@@ -49,7 +54,7 @@ def test_nonstream_omits_service_tier_and_preserves_original(client, path, tier)
 
     assert response.status_code == 200, response.data
     expected = {key: value for key, value in payload.items() if key != "service_tier"}
-    sent_kwargs = openai.requests.post.call_args.kwargs
+    sent_kwargs = upstream_lib.post.call_args.kwargs
     forwarded = sent_kwargs["json"] if "json" in sent_kwargs else json.loads(sent_kwargs["data"].decode("utf-8"))
     assert forwarded == expected
     cached = openai.cache.add_request.call_args.args[1]
@@ -67,7 +72,7 @@ def test_streaming_responses_omits_service_tier_before_post(client, monkeypatch,
         "data: test\n\n", mimetype="text/event-stream"
     )
     factory = mock.Mock(return_value=handler)
-    monkeypatch.setattr(openai, "_build_responses_stream_handler", factory)
+    monkeypatch.setattr(responses_direct, "_build_responses_stream_handler", factory)
     payload = {
         "model": "test-model",
         "input": "hello",
@@ -80,8 +85,8 @@ def test_streaming_responses_omits_service_tier_before_post(client, monkeypatch,
     assert response.status_code == 200, response.data
     assert response.data == b"data: test\n\n"
     expected = {key: value for key, value in payload.items() if key != "service_tier"}
-    assert openai.requests.post.call_args.kwargs["json"] == expected
-    assert openai.requests.post.call_args.kwargs["stream"] is True
+    assert upstream_lib.post.call_args.kwargs["json"] == expected
+    assert upstream_lib.post.call_args.kwargs["stream"] is True
     assert factory.call_args.args[7] == payload
 
 

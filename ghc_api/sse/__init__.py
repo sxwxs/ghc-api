@@ -24,9 +24,9 @@ from .anthropic_responses import (
     ResponsesAnthropicEventTranslator,
     StopSequenceScanner,
 )
-from .proxy_anthropic_messages import ProxyAnthropicMessagesStreamHandler
-from .proxy_chat_completions import ProxyChatCompletionsStreamHandler
-from .proxy_responses import ProxyResponsesStreamHandler
+from ..proxy.sse_anthropic_messages import ProxyAnthropicMessagesStreamHandler
+from ..proxy.sse_chat_completions import ProxyChatCompletionsStreamHandler
+from ..proxy.sse_responses import ProxyResponsesStreamHandler
 
 __all__ = [
     "SSEStreamHandler",

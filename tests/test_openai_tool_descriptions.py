@@ -104,10 +104,10 @@ class ResponsesToolDescriptionNormalizationTests(unittest.TestCase):
         }
         app = create_app()
 
-        with mock.patch("ghc_api.routes.openai.ensure_copilot_token"), \
+        with mock.patch("ghc_api.lib.upstream.ensure_copilot_token"), \
              mock.patch("ghc_api.routes.openai.supports_responses_api", return_value=True), \
-             mock.patch("ghc_api.routes.openai.get_copilot_headers", return_value={}), \
-             mock.patch("ghc_api.routes.openai.requests.post", return_value=FakeResponse()) as post:
+             mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={}), \
+             mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()) as post:
             with app.test_client() as client:
                 response = client.post("/v1/responses", json=payload)
 

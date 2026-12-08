@@ -35,6 +35,13 @@ SSE_MODULES = [
     "ghc_api/routes/openai.py",
     "ghc_api/routes/anthropic.py",
     "ghc_api/routes/agent.py",
+    "ghc_api/paths/chat_direct.py",
+    "ghc_api/paths/chat_via_responses.py",
+    "ghc_api/paths/messages_direct.py",
+    "ghc_api/paths/messages_via_chat.py",
+    "ghc_api/paths/messages_via_responses.py",
+    "ghc_api/paths/responses_direct.py",
+    "ghc_api/paths/responses_via_chat.py",
 ]
 
 

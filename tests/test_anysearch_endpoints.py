@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from ghc_api import anysearch
+from ghc_api.search.anysearch import client as anysearch
 from ghc_api.app import create_app, PROTECTED_PATHS
 from ghc_api.auth import AuthResult, extract_token
 from ghc_api.cache import cache

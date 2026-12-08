@@ -13,10 +13,8 @@ import requests
 from flask import Blueprint, Response, g, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from ..api_helpers import (
-    ensure_copilot_token, fetch_models, get_copilot_base_url,
-    get_copilot_headers, image_upstream_path,
-)
+from ..lib.models import fetch_models, image_upstream_path
+from ..lib.upstream import ensure_copilot_token, get_copilot_base_url, get_copilot_headers
 from ..auth import redact_auth_headers
 from ..cache import cache
 from ..state import state

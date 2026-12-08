@@ -395,9 +395,9 @@ class ShippedProxyExampleTest(unittest.TestCase):
         self.assertTrue(snapshot.profiles)
 
     def test_documented_profile_examples_parse(self):
-        text = (REPO_ROOT / "UPSTREAM_PROXY.md").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "docs" / "features" / "upstream-proxy.md").read_text(encoding="utf-8")
         blocks = list(self._profile_configs(text))
-        self.assertTrue(blocks, "UPSTREAM_PROXY.md has no full profile examples")
+        self.assertTrue(blocks, "docs/features/upstream-proxy.md has no full profile examples")
         for block, data in blocks:
             with self.subTest(profiles=sorted(data["proxies"])):
                 try:
@@ -658,7 +658,7 @@ class ConfiguredProxyRouteTest(unittest.TestCase):
         )
 
         with mock.patch("ghc_api.proxy.client.requests.post", side_effect=[first, second]) as post, \
-                mock.patch("ghc_api.routes.openai.ensure_copilot_token") as copilot_token:
+                mock.patch("ghc_api.lib.upstream.ensure_copilot_token") as copilot_token:
             with self.app.test_client() as client:
                 response1 = client.post("/proxy/demo-profile/v1/responses", json={
                     "model": "demo-model",

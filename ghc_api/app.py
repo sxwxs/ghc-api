@@ -13,8 +13,8 @@ from .routes.dashboard import dashboard_bp
 from .routes.openai import openai_bp
 from .routes.images import images_bp, MAX_IMAGE_REQUEST_BYTES, check_image_upload_limit
 from .routes.proxy import proxy_bp
-from .routes.webiq import webiq_bp
-from .routes.anysearch import anysearch_bp
+from .search.webiq.routes import webiq_bp
+from .search.anysearch.routes import anysearch_bp
 from .routes.copilot_search import (
     copilot_search_bp, MCP_PATH as COPILOT_MCP_PATH,
     MAX_BODY_BYTES as COPILOT_MCP_MAX_BODY_BYTES,
@@ -49,6 +49,8 @@ PROTECTED_PATHS = frozenset({
     "/models",
     "/v1/models/full/",
     "/models/full/",
+    "/v1/models/full/refresh",
+    "/models/full/refresh",
     # Spend the server-held Web IQ quota, so they are gated like LLM paths.
     "/v3/search/web",
     "/v3/search/videos",
@@ -183,7 +185,8 @@ def create_app() -> Flask:
 
 def initialize_app() -> None:
     """Initialize the application (token, models, etc.)"""
-    from .api_helpers import fetch_models, refresh_copilot_token
+    from .lib.models import fetch_models
+    from .lib.upstream import refresh_copilot_token
     from .state import state
     from .token_usage_reporter import start_token_usage_reporter
     from .token_manager import get_github_token

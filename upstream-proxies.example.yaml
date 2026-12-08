@@ -35,7 +35,7 @@ proxies:
       scope: model
       persist: true
 
-    # Optional quota control (see UPSTREAM_PROXY.md "Quota control").
+    # Optional quota control (see docs/features/upstream-proxy.md "Quota control").
     # The command prints a JSON snapshot of remaining "points"; ghc-api does
     # not know which platform it queries. Enable this block together with a
     # model's quota_cost below. A model without quota_cost is unrestricted.

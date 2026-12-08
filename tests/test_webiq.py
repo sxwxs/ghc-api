@@ -3,9 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from ghc_api.app import PROTECTED_PATHS, create_app
-from ghc_api.routes import webiq as webiq_routes
+from ghc_api.search.webiq import routes as webiq_routes
 from ghc_api.state import state
-from ghc_api.webiq import (
+from ghc_api.search.webiq.client import (
     API_BASE_URL,
     API_PATHS,
     DROPPED_RESPONSE_HEADERS,
@@ -142,7 +142,7 @@ class TimeoutTest(unittest.TestCase):
 class SearchTest(unittest.TestCase):
     """search() forwards bytes and hands back the raw upstream response."""
 
-    @patch("ghc_api.webiq.requests.post")
+    @patch("ghc_api.search.webiq.client.requests.post")
     def test_body_is_forwarded_byte_for_byte(self, post):
         post.return_value = upstream_response()
         raw = b'{"query":"q","someFieldMicrosoftAddsLater":true}'
@@ -156,7 +156,7 @@ class SearchTest(unittest.TestCase):
         self.assertNotIn("json", kwargs)
         self.assertEqual(post.call_args[0][0], ENDPOINT)
 
-    @patch("ghc_api.webiq.requests.post")
+    @patch("ghc_api.search.webiq.client.requests.post")
     def test_each_rest_api_uses_its_official_path(self, post):
         post.return_value = upstream_response()
 
@@ -164,7 +164,7 @@ class SearchTest(unittest.TestCase):
             search(b"{}", make_settings(), api_path=path)
             self.assertEqual(post.call_args[0][0], API_BASE_URL + path)
 
-    @patch("ghc_api.webiq.requests.post")
+    @patch("ghc_api.search.webiq.client.requests.post")
     def test_unknown_parameters_are_not_rejected(self, post):
         """A parameter added to the spec tomorrow must work here today."""
         post.return_value = upstream_response()
@@ -173,7 +173,7 @@ class SearchTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
 
-    @patch("ghc_api.webiq.requests.post")
+    @patch("ghc_api.search.webiq.client.requests.post")
     def test_invalid_bodies_are_left_to_upstream(self, post):
         """No local schema check: upstream owns the contract, including its errors."""
         post.return_value = upstream_response(400, b'{"error":"query is required"}')
@@ -183,7 +183,7 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(post.call_args.kwargs["data"], b"not json at all")
 
-    @patch("ghc_api.webiq.requests.post")
+    @patch("ghc_api.search.webiq.client.requests.post")
     def test_only_the_servers_key_is_sent(self, post):
         post.return_value = upstream_response()
 
@@ -193,7 +193,7 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(headers["x-apikey"], "secret")
         self.assertNotIn("authorization", {k.lower() for k in headers})
 
-    @patch("ghc_api.webiq.requests.post")
+    @patch("ghc_api.search.webiq.client.requests.post")
     def test_upstream_errors_are_returned_not_raised(self, post):
         """Only 401/403 is rewritten; every other status is the caller's to see."""
         for status in (400, 404, 410, 429, 500, 503, 504):
@@ -204,7 +204,7 @@ class SearchTest(unittest.TestCase):
             self.assertEqual(response.status_code, status)
             self.assertEqual(response.content, b'{"upstream":"body"}')
 
-    @patch("ghc_api.webiq.requests.post")
+    @patch("ghc_api.search.webiq.client.requests.post")
     def test_rejected_server_key_is_not_reported_as_client_auth_failure(self, post):
         """401/403 on search APIs is about our key, not the caller's token."""
         for status in (401, 403):
@@ -215,7 +215,7 @@ class SearchTest(unittest.TestCase):
             self.assertEqual(ctx.exception.upstream_status, status)
             self.assertIn("webiq_api_key", str(ctx.exception))
 
-    @patch("ghc_api.webiq.requests.post")
+    @patch("ghc_api.search.webiq.client.requests.post")
     def test_browse_403_is_preserved_because_it_can_be_content_policy(self, post):
         post.return_value = upstream_response(403, b'{"errorCode":"URL_BLOCKED"}')
 
@@ -232,7 +232,7 @@ class SearchTest(unittest.TestCase):
 
 
 class MCPRequestTest(unittest.TestCase):
-    @patch("ghc_api.webiq.requests.request")
+    @patch("ghc_api.search.webiq.client.requests.request")
     def test_transport_method_headers_and_body_are_forwarded(self, send):
         send.return_value = upstream_response()
 
@@ -267,7 +267,7 @@ class MCPRequestTest(unittest.TestCase):
             if value == "client-key"
         })
 
-    @patch("ghc_api.webiq.requests.request")
+    @patch("ghc_api.search.webiq.client.requests.request")
     def test_get_opens_a_stream_without_a_body(self, send):
         send.return_value = upstream_response()
 
@@ -279,7 +279,7 @@ class MCPRequestTest(unittest.TestCase):
         self.assertIsNone(send.call_args.kwargs["data"])
         self.assertEqual(send.call_args.kwargs["timeout"], (30, None))
 
-    @patch("ghc_api.webiq.requests.request")
+    @patch("ghc_api.search.webiq.client.requests.request")
     def test_delete_also_has_a_finite_read_timeout(self, send):
         send.return_value = upstream_response()
 
@@ -288,7 +288,7 @@ class MCPRequestTest(unittest.TestCase):
         self.assertIsNone(send.call_args.kwargs["data"])
         self.assertEqual(send.call_args.kwargs["timeout"], (30, 120))
 
-    @patch("ghc_api.webiq.requests.request")
+    @patch("ghc_api.search.webiq.client.requests.request")
     def test_rejected_server_key_closes_response_and_becomes_503(self, send):
         response = upstream_response(401, b"bad key")
         send.return_value = response
@@ -368,7 +368,7 @@ class RouteTest(unittest.TestCase):
         for path in (*API_PATHS, MCP_PATH):
             self.assertIn(path, PROTECTED_PATHS)
 
-    @patch("ghc_api.routes.webiq.search")
+    @patch("ghc_api.search.webiq.routes.search")
     def test_every_rest_endpoint_is_exposed(self, search_mock):
         search_mock.return_value = upstream_response()
 
@@ -382,7 +382,7 @@ class RouteTest(unittest.TestCase):
         res = self.client.post("/v1/webiq/search", json={"query": "x"})
         self.assertEqual(res.status_code, 404)
 
-    @patch("ghc_api.routes.webiq.search")
+    @patch("ghc_api.search.webiq.routes.search")
     def test_upstream_body_reaches_the_client_unchanged(self, search_mock):
         body = (b'{"webResults":[{"title":"t","url":"u","contentTier":"premium"}],'
                 b'"traceId":"trace-9"}')
@@ -393,7 +393,7 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data, body)
 
-    @patch("ghc_api.routes.webiq.search")
+    @patch("ghc_api.search.webiq.routes.search")
     def test_the_client_body_is_handed_over_as_raw_bytes(self, search_mock):
         search_mock.return_value = upstream_response()
         raw = b'{"query":"python","maxResults":20,"safeSearch":"off"}'
@@ -403,7 +403,7 @@ class RouteTest(unittest.TestCase):
 
         self.assertEqual(search_mock.call_args[0][0], raw)
 
-    @patch("ghc_api.routes.webiq.search")
+    @patch("ghc_api.search.webiq.routes.search")
     def test_upstream_error_body_and_headers_are_passed_through(self, search_mock):
         search_mock.return_value = upstream_response(
             429, b'{"error":{"code":"TooManyRequests"}}',
@@ -416,7 +416,7 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(res.data, b'{"error":{"code":"TooManyRequests"}}')
         self.assertEqual(res.headers["Retry-After"], "30")
 
-    @patch("ghc_api.routes.webiq.search")
+    @patch("ghc_api.search.webiq.routes.search")
     def test_hop_by_hop_headers_never_reach_the_client(self, search_mock):
         """PEP 3333 forbids them and waitress answers 500 if one appears."""
         search_mock.return_value = upstream_response(
@@ -429,7 +429,7 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertNotEqual(res.headers.get("Connection"), "keep-alive")
 
-    @patch("ghc_api.routes.webiq.search", side_effect=WebIQError("nope", 503))
+    @patch("ghc_api.search.webiq.routes.search", side_effect=WebIQError("nope", 503))
     def test_local_failures_use_a_service_specific_error_type(self, _search):
         cases = {
             "/v3/search/web": ("query", "webiq_search_error"),
@@ -441,7 +441,7 @@ class RouteTest(unittest.TestCase):
             self.assertEqual(res.status_code, 503)
             self.assertEqual(res.get_json()["error"]["type"], error_type)
 
-    @patch("ghc_api.routes.webiq.mcp_request")
+    @patch("ghc_api.search.webiq.routes.mcp_request")
     def test_mcp_concurrency_limit_fails_fast(self, mcp_mock):
         limiter = webiq_routes._mcp_stream_limiter
         self.assertEqual(limiter.active(), 0)
@@ -458,7 +458,7 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(res.get_json()["error"]["type"], "webiq_mcp_error")
         mcp_mock.assert_not_called()
 
-    @patch("ghc_api.routes.webiq.mcp_request")
+    @patch("ghc_api.search.webiq.routes.mcp_request")
     def test_mcp_stream_and_session_header_reach_the_client(self, mcp_mock):
         upstream = upstream_response(
             200, b"ignored", headers={
@@ -489,7 +489,7 @@ class LegacyRouteRejectionTest(unittest.TestCase):
     def setUp(self):
         self.client = create_app().test_client()
 
-    @patch("ghc_api.routes.openai.ensure_copilot_token")
+    @patch("ghc_api.lib.upstream.ensure_copilot_token")
     def test_chat_completions_rejects_legacy_option(self, _token):
         res = self.client.post("/v1/chat/completions", json={
             "model": "gpt-4o",
@@ -500,7 +500,7 @@ class LegacyRouteRejectionTest(unittest.TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertEqual(res.get_json()["error"]["code"], "webiq_search_options_removed")
 
-    @patch("ghc_api.routes.openai.ensure_copilot_token")
+    @patch("ghc_api.lib.upstream.ensure_copilot_token")
     def test_responses_rejects_legacy_option(self, _token):
         res = self.client.post("/v1/responses", json={
             "model": "gpt-4o",

@@ -234,19 +234,22 @@ def test_invalid_anysearch_key_does_not_leak_during_startup(startup_env, capsys)
     ("cache_max_request_size: 1048576\n", 7, "'cache_max_request_size' is ignored"),
 ])
 def test_deprecated_request_log_settings_warn_and_still_start(
-        startup_env, capsys, config_text, expected_days, expected_warning):
-    tmp_path, fake_app = startup_env
+        startup_env, monkeypatch, capsys, config_text, expected_days, expected_warning):
+    tmp_path, _ = startup_env
+    serve_app = mock.Mock()
+    monkeypatch.setattr(main_module, "serve_app", serve_app)
     (tmp_path / "config.yaml").write_text(config_text, encoding="utf-8")
 
     main_module.main()
 
-    fake_app.run.assert_called_once()
+    serve_app.assert_called_once()
     assert state.request_log_retention_days == expected_days
     assert expected_warning in capsys.readouterr().out
 
 
-def test_server_enables_request_log_cleanup_only_after_loading_config(startup_env):
-    tmp_path, fake_app = startup_env
+def test_server_enables_request_log_cleanup_only_after_loading_config(startup_env, monkeypatch):
+    tmp_path, _ = startup_env
+    monkeypatch.setattr(main_module, "serve_app", mock.Mock())
     (tmp_path / "config.yaml").write_text("request_log_retention_days: 0\n", encoding="utf-8")
     seen = []
     original = main_module.request_log.cleanup_if_new_day

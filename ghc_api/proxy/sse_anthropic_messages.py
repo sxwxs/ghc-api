@@ -3,7 +3,7 @@
 import json
 from typing import Dict, Iterator
 
-from .anthropic_direct import AnthropicDirectStreamHandler
+from ..sse.anthropic_direct import AnthropicDirectStreamHandler
 
 
 class ProxyAnthropicMessagesStreamHandler(AnthropicDirectStreamHandler):

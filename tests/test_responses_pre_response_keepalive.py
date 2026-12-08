@@ -7,8 +7,10 @@ from unittest import mock
 
 import requests
 
+from ghc_api.lib import upstream as upstream_lib
 from ghc_api.app import create_app
 from ghc_api.cache import RequestCache
+from ghc_api.paths import responses_direct as responses_direct_path
 from ghc_api.routes import openai as openai_routes
 from ghc_api.sse import base as base_module
 from ghc_api.state import state
@@ -101,12 +103,12 @@ class ResponsesPreResponseKeepaliveTest(unittest.TestCase):
             ])
 
         patches = [
-            mock.patch.object(openai_routes, "cache", self.cache),
+            mock.patch.object(responses_direct_path, "cache", self.cache),
             mock.patch.object(base_module, "cache", self.cache),
-            mock.patch.object(openai_routes, "ensure_copilot_token"),
-            mock.patch.object(openai_routes, "get_copilot_headers", return_value={}),
-            mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"),
-            mock.patch.object(openai_routes.requests, "post", side_effect=slow_post),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}),
+            mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"),
+            mock.patch.object(upstream_lib, "post", side_effect=slow_post),
         ]
 
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
@@ -144,14 +146,14 @@ class ResponsesPreResponseKeepaliveTest(unittest.TestCase):
         connection_error = requests.exceptions.ConnectionError("upstream unavailable")
 
         patches = [
-            mock.patch.object(openai_routes, "cache", self.cache),
+            mock.patch.object(responses_direct_path, "cache", self.cache),
             mock.patch.object(base_module, "cache", self.cache),
-            mock.patch.object(openai_routes, "ensure_copilot_token"),
-            mock.patch.object(openai_routes, "get_copilot_headers", return_value={}),
-            mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"),
-            mock.patch.object(openai_routes, "log_connection_retry"),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}),
+            mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"),
+            mock.patch.object(responses_direct_path, "log_connection_retry"),
             mock.patch.object(
-                openai_routes,
+                responses_direct_path,
                 "_start_responses_post",
                 return_value=_CompletedResult(error=connection_error),
             ),
@@ -177,12 +179,12 @@ class ResponsesPreResponseKeepaliveTest(unittest.TestCase):
 
     def test_fast_unexpected_failure_uses_streaming_500_path(self):
         patches = [
-            mock.patch.object(openai_routes, "cache", self.cache),
-            mock.patch.object(openai_routes, "ensure_copilot_token"),
-            mock.patch.object(openai_routes, "get_copilot_headers", return_value={}),
-            mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"),
+            mock.patch.object(responses_direct_path, "cache", self.cache),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}),
+            mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"),
             mock.patch.object(
-                openai_routes,
+                responses_direct_path,
                 "_start_responses_post",
                 return_value=_CompletedResult(error=ValueError("unexpected")),
             ),
@@ -207,13 +209,13 @@ class ResponsesPreResponseKeepaliveTest(unittest.TestCase):
         upstream = _FakeStreamResponse(status_code=429, text=error_body)
 
         patches = [
-            mock.patch.object(openai_routes, "cache", self.cache),
-            mock.patch.object(openai_routes, "ensure_copilot_token"),
-            mock.patch.object(openai_routes, "get_copilot_headers", return_value={}),
-            mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"),
-            mock.patch.object(openai_routes, "log_error_request"),
+            mock.patch.object(responses_direct_path, "cache", self.cache),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}),
+            mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"),
+            mock.patch.object(responses_direct_path, "log_error_request"),
             mock.patch.object(
-                openai_routes,
+                responses_direct_path,
                 "_start_responses_post",
                 return_value=_CompletedResult(result=upstream),
             ),
@@ -260,18 +262,18 @@ class ResponsesPreResponseKeepaliveTest(unittest.TestCase):
         }
 
         patches = [
-            mock.patch.object(openai_routes, "cache", self.cache),
+            mock.patch.object(responses_direct_path, "cache", self.cache),
             mock.patch.object(base_module, "cache", self.cache),
-            mock.patch.object(openai_routes, "ensure_copilot_token"),
-            mock.patch.object(openai_routes, "get_copilot_headers", return_value={}),
-            mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"),
-            mock.patch.object(openai_routes, "log_error_request"),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}),
+            mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"),
+            mock.patch.object(responses_direct_path, "log_error_request"),
             mock.patch.object(
-                openai_routes,
+                responses_direct_path,
                 "_start_responses_post",
                 return_value=_CompletedResult(result=failed),
             ),
-            mock.patch.object(openai_routes.requests, "post", return_value=succeeded),
+            mock.patch.object(upstream_lib, "post", return_value=succeeded),
         ]
 
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7] as post:
@@ -300,15 +302,15 @@ class ResponsesPreResponseKeepaliveTest(unittest.TestCase):
         ])
 
         patches = [
-            mock.patch.object(openai_routes, "cache", self.cache),
+            mock.patch.object(responses_direct_path, "cache", self.cache),
             mock.patch.object(base_module, "cache", self.cache),
-            mock.patch.object(openai_routes, "ensure_copilot_token"),
-            mock.patch.object(openai_routes, "get_copilot_headers", return_value={}),
-            mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"),
-            mock.patch.object(openai_routes, "log_connection_retry"),
-            mock.patch.object(openai_routes.time, "sleep"),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}),
+            mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"),
+            mock.patch.object(responses_direct_path, "log_connection_retry"),
+            mock.patch.object(responses_direct_path.time, "sleep"),
             mock.patch.object(
-                openai_routes,
+                responses_direct_path,
                 "_start_responses_post",
                 side_effect=[
                     _CompletedResult(error=requests.exceptions.ConnectionError("first")),
@@ -341,12 +343,12 @@ class ResponsesPreResponseKeepaliveTest(unittest.TestCase):
             return upstream
 
         patches = [
-            mock.patch.object(openai_routes, "cache", self.cache),
+            mock.patch.object(responses_direct_path, "cache", self.cache),
             mock.patch.object(base_module, "cache", self.cache),
-            mock.patch.object(openai_routes, "ensure_copilot_token"),
-            mock.patch.object(openai_routes, "get_copilot_headers", return_value={}),
-            mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"),
-            mock.patch.object(openai_routes.requests, "post", side_effect=delayed_post),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}),
+            mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"),
+            mock.patch.object(upstream_lib, "post", side_effect=delayed_post),
         ]
 
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
@@ -384,13 +386,13 @@ class ResponsesPreResponseKeepaliveTest(unittest.TestCase):
             return _FakeStreamResponse(status_code=400, text=json.dumps(error_body))
 
         patches = [
-            mock.patch.object(openai_routes, "cache", self.cache),
+            mock.patch.object(responses_direct_path, "cache", self.cache),
             mock.patch.object(base_module, "cache", self.cache),
-            mock.patch.object(openai_routes, "ensure_copilot_token"),
-            mock.patch.object(openai_routes, "get_copilot_headers", return_value={}),
-            mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"),
-            mock.patch.object(openai_routes, "log_error_request"),
-            mock.patch.object(openai_routes.requests, "post", side_effect=slow_post),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}),
+            mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"),
+            mock.patch.object(responses_direct_path, "log_error_request"),
+            mock.patch.object(upstream_lib, "post", side_effect=slow_post),
         ]
 
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
@@ -419,13 +421,13 @@ class ResponsesPreResponseKeepaliveTest(unittest.TestCase):
             return _FakeStreamResponse(status_code=429, text=json.dumps(error_body))
 
         patches = [
-            mock.patch.object(openai_routes, "cache", self.cache),
+            mock.patch.object(responses_direct_path, "cache", self.cache),
             mock.patch.object(base_module, "cache", self.cache),
-            mock.patch.object(openai_routes, "ensure_copilot_token"),
-            mock.patch.object(openai_routes, "get_copilot_headers", return_value={}),
-            mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"),
-            mock.patch.object(openai_routes, "log_error_request"),
-            mock.patch.object(openai_routes.requests, "post", side_effect=slow_post),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}),
+            mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"),
+            mock.patch.object(responses_direct_path, "log_error_request"),
+            mock.patch.object(upstream_lib, "post", side_effect=slow_post),
         ]
 
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
@@ -467,13 +469,13 @@ class ResponsesPreResponseKeepaliveTest(unittest.TestCase):
                 pass
 
         patches = [
-            mock.patch.object(openai_routes, "cache", self.cache),
+            mock.patch.object(responses_direct_path, "cache", self.cache),
             mock.patch.object(base_module, "cache", self.cache),
-            mock.patch.object(openai_routes, "ensure_copilot_token"),
-            mock.patch.object(openai_routes, "get_copilot_headers", return_value={}),
-            mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"),
-            mock.patch.object(openai_routes, "_start_responses_post", return_value=_RecordingResult()),
-            mock.patch.object(openai_routes, "_stream_pending_responses_request", return_value="streamed"),
+            mock.patch.object(upstream_lib, "ensure_copilot_token"),
+            mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}),
+            mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"),
+            mock.patch.object(responses_direct_path, "_start_responses_post", return_value=_RecordingResult()),
+            mock.patch.object(responses_direct_path, "_stream_pending_responses_request", return_value="streamed"),
         ]
 
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:

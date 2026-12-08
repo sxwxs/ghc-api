@@ -4,8 +4,10 @@ from unittest import mock
 import pytest
 import requests
 
+from ghc_api.lib import upstream as upstream_lib
 from ghc_api.app import create_app
 from ghc_api.cache import RequestCache
+from ghc_api.paths import chat_direct
 from ghc_api.routes import openai
 from ghc_api.state import state
 
@@ -32,11 +34,12 @@ class _FakeUpstreamResponse:
 @pytest.fixture
 def chat_client(monkeypatch):
     cache = RequestCache()
-    monkeypatch.setattr(openai, "cache", cache)
-    monkeypatch.setattr(openai, "ensure_copilot_token", lambda: None)
-    monkeypatch.setattr(openai, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
-    monkeypatch.setattr(openai, "get_copilot_base_url", lambda: "https://copilot.invalid")
-    monkeypatch.setattr(openai, "log_error_request", lambda *args, **kwargs: None)
+    monkeypatch.setattr(chat_direct, "cache", cache)
+    monkeypatch.setattr(chat_direct.handler, "cache_target", lambda: cache)
+    monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: None)
+    monkeypatch.setattr(upstream_lib, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
+    monkeypatch.setattr(upstream_lib, "get_copilot_base_url", lambda: "https://copilot.invalid")
+    monkeypatch.setattr(chat_direct, "log_error_request", lambda *args, **kwargs: None)
     monkeypatch.setattr(state, "sse_keepalive_interval", 0)
     monkeypatch.setattr(state, "max_connection_retries", 3)
     app = create_app()
@@ -53,7 +56,7 @@ def test_streaming_chat_completions_preserves_413_json_error(chat_client):
     error_body = json.dumps({"error": {"message": "Request body too large", "code": "request_too_large"}})
     upstream = _FakeUpstreamResponse(413, body=error_body, headers={"Content-Type": "application/json"})
 
-    with mock.patch.object(openai.requests, "post", return_value=upstream) as post:
+    with mock.patch.object(upstream_lib, "post", return_value=upstream) as post:
         response = client.post(
             "/v1/chat/completions",
             json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
@@ -80,7 +83,7 @@ def test_streaming_chat_completions_preserves_413_plain_text_error(chat_client):
         headers={"Content-Type": "text/plain; charset=utf-8"},
     )
 
-    with mock.patch.object(openai.requests, "post", return_value=upstream):
+    with mock.patch.object(upstream_lib, "post", return_value=upstream):
         response = client.post(
             "/v1/chat/completions",
             json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
@@ -103,7 +106,7 @@ def test_streaming_chat_completions_preserves_400_and_429_errors(chat_client):
         error_body = json.dumps({"error": {"message": message}})
         upstream = _FakeUpstreamResponse(status_code, body=error_body, headers={"Content-Type": "application/json"})
 
-        with mock.patch.object(openai.requests, "post", return_value=upstream):
+        with mock.patch.object(upstream_lib, "post", return_value=upstream):
             response = client.post(
                 "/v1/chat/completions",
                 json={"model": "gpt-4.1", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
@@ -116,7 +119,7 @@ def test_streaming_chat_completions_preserves_400_and_429_errors(chat_client):
 
 def test_streaming_chat_completions_initial_connection_error_returns_504(chat_client):
     client, cache = chat_client
-    with mock.patch.object(openai.requests, "post", side_effect=requests.exceptions.ReadTimeout("timed out")):
+    with mock.patch.object(upstream_lib, "post", side_effect=requests.exceptions.ReadTimeout("timed out")):
         response = client.post(
             "/v1/chat/completions",
             json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
@@ -144,7 +147,7 @@ def test_streaming_chat_completions_error_body_read_failure_returns_504(chat_cli
 
     upstream = _BrokenErrorBody(413, headers={"Content-Type": "application/json"})
 
-    with mock.patch.object(openai.requests, "post", return_value=upstream):
+    with mock.patch.object(upstream_lib, "post", return_value=upstream):
         response = client.post(
             "/v1/chat/completions",
             json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
@@ -164,9 +167,9 @@ def test_streaming_chat_completions_error_log_failure_still_returns_upstream_err
     client, cache = chat_client
     error_body = json.dumps({"error": {"message": "Rate limited"}})
     upstream = _FakeUpstreamResponse(429, body=error_body, headers={"Content-Type": "application/json"})
-    monkeypatch.setattr(openai, "log_error_request", mock.Mock(side_effect=OSError("disk full")))
+    monkeypatch.setattr(chat_direct, "log_error_request", mock.Mock(side_effect=OSError("disk full")))
 
-    with mock.patch.object(openai.requests, "post", return_value=upstream):
+    with mock.patch.object(upstream_lib, "post", return_value=upstream):
         response = client.post(
             "/v1/chat/completions",
             json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
@@ -196,7 +199,7 @@ def test_streaming_chat_completions_gemini_retry_upstream_http_error_emits_sse_e
         headers={"Content-Type": "application/json"},
     )
 
-    with mock.patch.object(openai.requests, "post", side_effect=[first, second]) as post:
+    with mock.patch.object(upstream_lib, "post", side_effect=[first, second]) as post:
         response = client.post(
             "/v1/chat/completions",
             json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
@@ -235,7 +238,7 @@ def test_chat_completions_posts_compact_utf8_json_without_ascii_escaping(chat_cl
     }
     upstream = _FakeUpstreamResponse(200, chunks=[ok_chunk])
 
-    with mock.patch.object(openai.requests, "post", return_value=upstream) as post:
+    with mock.patch.object(upstream_lib, "post", return_value=upstream) as post:
         response = client.post("/v1/chat/completions", json=payload)
 
     assert response.status_code == 200
@@ -271,7 +274,7 @@ def test_chat_completions_forwards_and_logs_lone_surrogate_as_json_escape(chat_c
     }
     upstream = _FakeUpstreamResponse(200, chunks=[ok_chunk])
 
-    with mock.patch.object(openai.requests, "post", return_value=upstream) as post:
+    with mock.patch.object(upstream_lib, "post", return_value=upstream) as post:
         response = client.post("/v1/chat/completions", data=raw_request, content_type="application/json")
         response.get_data()  # finish the stream so the request is logged
 
@@ -299,7 +302,7 @@ def test_non_streaming_chat_completions_preserves_413_plain_text_content_type(ch
     )
     upstream.ok = False
 
-    with mock.patch.object(openai.requests, "post", return_value=upstream):
+    with mock.patch.object(upstream_lib, "post", return_value=upstream):
         response = client.post(
             "/v1/chat/completions",
             json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": False},

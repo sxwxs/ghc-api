@@ -1,0 +1,213 @@
+"""Base handler for an LLM path (both non-streaming and streaming).
+
+A path handler knows one (client protocol x upstream protocol) route and owns
+its full lifecycle:
+
+1. ``prepare_upstream(ctx)``  -- build the upstream request payload, headers,
+   URL / send callable.
+2. ``send(ctx, req)``         -- send upstream with connection retries
+   (through ``lib.upstream.post_with_retries``).
+3. ``recover(ctx, req, resp)``-- optional path-specific retry with a modified
+   request (e.g. web-search fallback, orphaned tool_result cleanup,
+   encrypted-content removal). Returns a new prepared request, or ``None`` to
+   stop recovering.
+4. ``handle_stream`` / ``handle_non_stream`` -- translate or forward the
+   upstream response back to the client and record it in the cache.
+
+The base class controls only the sequence above; no protocol switches live here.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Optional, Tuple
+
+import requests
+from flask import Response, jsonify
+
+from ..cache import cache
+from ..state import state
+from ..utils import log_connection_retry
+from . import request_record, upstream
+
+
+@dataclass
+class RequestContext:
+    """Common per-request metadata handed from a Flask route to a path handler."""
+
+    request_id: str
+    start_time: float
+    original_model: str
+    translated_model: str
+    payload: Dict[str, Any]
+    original_request_body: Any
+    request_headers: Dict[str, str]
+    client_ip: Optional[str] = None
+    user_id: str = "anonymous"
+    original_request_raw: Optional[bytes] = None
+    extra: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class PreparedRequest:
+    """Upstream HTTP request assembled by a path handler."""
+
+    body_for_cache: Any
+    request_size: int
+    send: Callable[[bool], requests.Response]  # takes ``stream`` flag
+    headers: Dict[str, str] = field(default_factory=dict)
+    meta: Dict[str, Any] = field(default_factory=dict)
+
+
+class PathHandler:
+    """Base class for one LLM path (client protocol x upstream protocol)."""
+
+    endpoint: str = ""
+    retry_endpoint: str = ""
+    log_prefix: str = "[LLM]"
+    max_recovery_attempts: int = 1
+
+    def handle(self, ctx: RequestContext) -> Any:
+        """Run the path end-to-end and return a Flask Response."""
+        if self.is_streaming(ctx):
+            return self.handle_stream(ctx)
+        return self.handle_non_stream(ctx)
+
+    def is_streaming(self, ctx: RequestContext) -> bool:
+        return bool(ctx.payload.get("stream"))
+
+    # ------------------------------------------------------------- overridables
+
+    def prepare_upstream(self, ctx: RequestContext) -> PreparedRequest:
+        raise NotImplementedError
+
+    def recover(
+        self,
+        ctx: RequestContext,
+        prepared: PreparedRequest,
+        response: requests.Response,
+        attempt: int,
+    ) -> Optional[PreparedRequest]:
+        """Return a replacement :class:`PreparedRequest` to retry, or ``None``."""
+        return None
+
+    def handle_stream(self, ctx: RequestContext) -> Any:
+        raise NotImplementedError
+
+    def format_success(
+        self,
+        ctx: RequestContext,
+        prepared: PreparedRequest,
+        response: requests.Response,
+    ) -> Tuple[Any, Dict[str, Any]]:
+        """Return ``(flask_response, cache_kwargs)`` for a 2xx non-streaming response."""
+        raise NotImplementedError
+
+    def format_upstream_error(
+        self,
+        ctx: RequestContext,
+        prepared: PreparedRequest,
+        response: requests.Response,
+    ) -> Tuple[Any, Dict[str, Any]]:
+        """Return ``(flask_response, cache_kwargs)`` for a non-2xx upstream response."""
+        raise NotImplementedError
+
+    def format_transport_error(
+        self,
+        ctx: RequestContext,
+        prepared: PreparedRequest,
+        error: Exception,
+        attempts: int,
+    ) -> Any:
+        """Return a Flask response when all connection retries fail."""
+        return (
+            jsonify({
+                "error": (
+                    f"Upstream connection error after {attempts} attempts: "
+                    f"{type(error).__name__}"
+                )
+            }),
+            504,
+        )
+
+    def sleep_fn(self) -> Callable[[float], None]:
+        return time.sleep
+
+    def retry_logger(self) -> Callable[..., None]:
+        return log_connection_retry
+
+    def cache_target(self) -> Any:
+        return cache
+
+    # ---------------------------------------------------------- shared sequence
+
+    def send_with_retries(
+        self,
+        ctx: RequestContext,
+        prepared: PreparedRequest,
+        *,
+        stream: bool,
+    ) -> Tuple[Optional[requests.Response], Optional[Exception], int]:
+        retries = max(0, state.max_connection_retries)
+        response, err = upstream.post_with_retries(
+            lambda: prepared.send(stream),
+            request_id=ctx.request_id,
+            endpoint=self.retry_endpoint or self.endpoint,
+            log_prefix=self.log_prefix,
+            max_retries=retries,
+            sleep_fn=self.sleep_fn(),
+            retry_logger=self.retry_logger(),
+        )
+        return response, err, retries + 1
+
+    def handle_non_stream(self, ctx: RequestContext) -> Any:
+        prepared = self.prepare_upstream(ctx)
+        response: Optional[requests.Response] = None
+        for recovery_attempt in range(self.max_recovery_attempts + 1):
+            response, err, attempts = self.send_with_retries(ctx, prepared, stream=False)
+            if err is not None:
+                return self.format_transport_error(ctx, prepared, err, attempts)
+
+            assert response is not None
+            if response.ok:
+                flask_resp, extra = self.format_success(ctx, prepared, response)
+                self._record(ctx, prepared, response.status_code, extra)
+                return flask_resp
+
+            if recovery_attempt < self.max_recovery_attempts:
+                next_req = self.recover(ctx, prepared, response, recovery_attempt)
+                if next_req is not None:
+                    prepared = next_req
+                    continue
+
+            flask_resp, extra = self.format_upstream_error(ctx, prepared, response)
+            self._record(ctx, prepared, response.status_code, extra)
+            return flask_resp
+
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _record(
+        self,
+        ctx: RequestContext,
+        prepared: PreparedRequest,
+        status_code: int,
+        fields: Dict[str, Any],
+    ) -> None:
+        if fields.pop("_skip_cache", False):
+            return
+        record = request_record.build_record(
+            request_headers=ctx.request_headers,
+            client_ip=ctx.client_ip,
+            original_request_body=ctx.original_request_body,
+            request_body=prepared.body_for_cache,
+            model=ctx.original_model,
+            translated_model=ctx.translated_model,
+            endpoint=self.endpoint,
+            request_size=prepared.request_size,
+            user_id=ctx.user_id,
+            status_code=status_code,
+            start_time=ctx.start_time,
+            **fields,
+        )
+        self.cache_target().add_request(ctx.request_id, record)

@@ -6,10 +6,12 @@ from unittest import mock
 
 import requests
 
+from ghc_api.lib import upstream as upstream_lib
 from ghc_api.api_helpers import supports_responses_api
 from ghc_api.gemini_responses_bridge import supports_bridge
 from ghc_api.app import create_app
 from ghc_api.cache import RequestCache
+from ghc_api.paths import responses_direct as responses_direct_path
 from ghc_api.routes import openai
 from ghc_api.sse import base
 from ghc_api.state import state
@@ -65,11 +67,12 @@ class GeminiResponsesTest(unittest.TestCase):
             self.stack.enter_context(mock.patch.object(state, field, value))
         self.cache = RequestCache()
         self.stack.enter_context(mock.patch.object(openai, "cache", self.cache))
+        self.stack.enter_context(mock.patch.object(responses_direct_path, "cache", self.cache))
         self.stack.enter_context(mock.patch.object(base, "cache", self.cache))
-        self.stack.enter_context(mock.patch.object(openai, "ensure_copilot_token"))
-        self.headers = self.stack.enter_context(mock.patch.object(openai, "get_copilot_headers", return_value={}))
-        self.stack.enter_context(mock.patch.object(openai, "get_copilot_base_url", return_value="https://copilot.invalid"))
-        self.post = self.stack.enter_context(mock.patch.object(openai.requests, "post"))
+        self.stack.enter_context(mock.patch.object(upstream_lib, "ensure_copilot_token"))
+        self.headers = self.stack.enter_context(mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}))
+        self.stack.enter_context(mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://copilot.invalid"))
+        self.post = self.stack.enter_context(mock.patch.object(upstream_lib, "post"))
         self.client = create_app().test_client()
 
     def completion(self, content="Hello", finish_reason="stop", **message):
@@ -85,7 +88,7 @@ class GeminiResponsesTest(unittest.TestCase):
         self.assertFalse(supports_bridge("gemini-unknown"))
         state.models["data"][0]["supported_endpoints"] = ["/v1/chat/completions"]
         self.assertTrue(supports_bridge(MODEL))
-        with mock.patch("ghc_api.gemini_responses_bridge.is_configured_chat_completions_support_added", return_value=True):
+        with mock.patch("ghc_api.bridges.responses_via_chat.is_configured_chat_completions_support_added", return_value=True):
             self.assertFalse(supports_bridge(MODEL))
 
     def test_nonstreaming_request_returns_responses_json_and_caches_usage(self):
@@ -301,7 +304,7 @@ class GeminiResponsesTest(unittest.TestCase):
     def test_connection_retry_uses_chat_backend(self):
         state.max_connection_retries = 1
         self.post.side_effect = [requests.exceptions.ConnectionError("connection reset"), self.completion()]
-        with mock.patch.object(openai.time, "sleep"):
+        with mock.patch.object(responses_direct_path.time, "sleep"):
             response = self.client.post("/v1/responses", json={"model": MODEL, "input": "Hi"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.post.call_count, 2)

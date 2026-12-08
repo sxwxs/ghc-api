@@ -7,8 +7,10 @@ When both retry and encrypted-content recovery are off, the upstream
 import unittest
 from unittest import mock
 
+from ghc_api.lib import upstream as upstream_lib
 import ghc_api.state
 from ghc_api.app import create_app
+from ghc_api.paths import responses_direct as responses_direct_path
 from ghc_api.routes import openai as openai_routes
 from ghc_api.sse import RetryingResponsesResponse
 
@@ -52,11 +54,11 @@ class ResponsesEarlyFailureRetryToggleTest(unittest.TestCase):
             handler.stream.return_value = ("", 200)
             return handler
 
-        with mock.patch.object(openai_routes, "ensure_copilot_token"), \
-                mock.patch.object(openai_routes, "get_copilot_headers", return_value={}), \
-                mock.patch.object(openai_routes, "get_copilot_base_url", return_value="https://upstream.test"), \
-                mock.patch.object(openai_routes.requests, "post", return_value=_FakeUpstreamResponse()), \
-                mock.patch.object(openai_routes, "OpenAIResponsesStreamHandler", side_effect=fake_handler):
+        with mock.patch.object(upstream_lib, "ensure_copilot_token"), \
+                mock.patch.object(upstream_lib, "get_copilot_headers", return_value={}), \
+                mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://upstream.test"), \
+                mock.patch.object(upstream_lib, "post", return_value=_FakeUpstreamResponse()), \
+                mock.patch.object(responses_direct_path, "OpenAIResponsesStreamHandler", side_effect=fake_handler):
             with self.app.test_client() as client:
                 client.post("/v1/responses", json={
                     "model": "gpt-5",

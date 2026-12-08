@@ -9,7 +9,7 @@ import requests
 from flask import Blueprint, Response, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from ..api_helpers import get_copilot_base_url
+from ..lib.upstream import get_copilot_base_url
 from ..state import state
 
 

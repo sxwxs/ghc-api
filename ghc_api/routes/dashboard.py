@@ -8,10 +8,9 @@ from typing import Any, Dict, List
 
 from flask import Blueprint, jsonify, render_template, request
 
-from ..anthropic_responses import WIRE_PROFILES
+from .. import settings
 from ..cache import cache
 from ..counters import counters
-from ..config import chat_completions_model_support, model_mappings
 from ..config_sync import (
     get_software_versions,
     get_config_hash_overview,
@@ -20,17 +19,13 @@ from ..config_sync import (
     sync_local_to_onedrive,
     sync_onedrive_to_local,
 )
-from ..api_helpers import (
-    get_copilot_base_url,
-    get_github_api_base_url,
-    get_github_web_base_url,
-)
+from ..lib.upstream import get_copilot_base_url, get_github_api_base_url, get_github_web_base_url
 from ..auth import ANONYMOUS_USER_ID, get_user_registry
 from ..perf_stats import WINDOW_PRESETS, parse_window, perf_stats
-from ..request_log import RequestLogError, request_log, validate_retention_days
+from ..request_log import RequestLogError, request_log
 from ..state import state
-from ..webiq import is_configured as webiq_is_configured, tool_definition as webiq_tool_definition
-from ..anysearch import is_configured as anysearch_is_configured, tool_definitions as anysearch_tool_definitions
+from ..search.webiq.client import is_configured as webiq_is_configured, tool_definition as webiq_tool_definition
+from ..search.anysearch.client import is_configured as anysearch_is_configured, tool_definitions as anysearch_tool_definitions
 from ..token_usage_reporter import get_token_usage_overview
 from ..proxy.quota import quota_manager
 from .. import billing
@@ -55,40 +50,8 @@ from ..request_file_stats import (
 
 dashboard_bp = Blueprint('dashboard', __name__)
 
-ALLOWED_ACCOUNT_TYPES = {"individual", "business", "enterprise"}
-
-
 def _runtime_config() -> Dict[str, Any]:
-    return {
-        "account_type": state.account_type,
-        "vscode_version": state.vscode_version,
-        "api_version": state.api_version,
-        "copilot_version": state.copilot_version,
-        "system_prompt_remove": state.system_prompt_remove,
-        "tool_result_suffix_remove": state.tool_result_suffix_remove,
-        "system_prompt_add": state.system_prompt_add,
-        "max_connection_retries": state.max_connection_retries,
-        "upstream_read_timeout": state.upstream_read_timeout,
-        "sse_keepalive_interval": state.sse_keepalive_interval,
-        "auto_remove_encrypted_content_on_parse_error": state.auto_remove_encrypted_content_on_parse_error,
-        "auto_trim_excess_prompt_images": state.auto_trim_excess_prompt_images,
-        "request_log_retention_days": state.request_log_retention_days,
-        "log_webiq_requests": state.log_webiq_requests,
-        "log_anysearch_requests": state.log_anysearch_requests,
-        "disable_onedrive_access": state.disable_onedrive_access,
-        "enable_auth": state.enable_auth,
-        "anthropic_responses_compat_enabled": state.anthropic_responses_compat_enabled,
-        "anthropic_responses_wire_profile": state.anthropic_responses_wire_profile,
-        "anthropic_responses_model_profiles": state.anthropic_responses_model_profiles,
-        "model_mappings": {
-            "exact": model_mappings.exact_mappings,
-            "prefix": model_mappings.prefix_mappings,
-        },
-        "chat_completions_model_support": {
-            "exact": chat_completions_model_support.exact_model_names,
-            "prefix": chat_completions_model_support.prefix_model_names,
-        },
-    }
+    return settings.runtime_config_snapshot(state)
 
 
 def _user_filter_from_request() -> str | None:
@@ -100,60 +63,6 @@ def _user_filter_from_request() -> str | None:
     if not raw or raw.lower() in ("all", "any", "*"):
         return None
     return raw
-
-
-def _validate_string_list(value: Any, field_name: str) -> List[str]:
-    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-        raise ValueError(f"'{field_name}' must be a list of strings")
-    return value
-
-
-def _validate_mapping(value: Any, field_name: str) -> Dict[str, str]:
-    if not isinstance(value, dict):
-        raise ValueError(f"'{field_name}' must be an object")
-    if any(not isinstance(k, str) or not isinstance(v, str) for k, v in value.items()):
-        raise ValueError(f"'{field_name}' values must be string-to-string pairs")
-    return value
-
-
-def _validate_endpoint_support(value: Any, field_name: str) -> tuple[List[str], List[str]]:
-    if not isinstance(value, dict):
-        raise ValueError(f"'{field_name}' must be an object")
-    exact = _validate_string_list(value.get("exact", []), f"{field_name}.exact")
-    prefix = _validate_string_list(value.get("prefix", []), f"{field_name}.prefix")
-    return exact, prefix
-
-
-def _validate_bool(value: Any, field_name: str) -> bool:
-    if not isinstance(value, bool):
-        raise ValueError(f"'{field_name}' must be a boolean")
-    return value
-
-
-def _validate_string(value: Any, field_name: str, *, allow_empty: bool = True) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"'{field_name}' must be a string")
-    if not allow_empty and not value.strip():
-        raise ValueError(f"'{field_name}' must not be empty")
-    return value
-
-
-
-def _validate_wire_profile(value: Any, field_name: str) -> str:
-    profile = _validate_string(value, field_name, allow_empty=False)
-    if profile not in WIRE_PROFILES:
-        choices = ", ".join(sorted(WIRE_PROFILES))
-        raise ValueError(f"'{field_name}' must be one of: {choices}")
-    return profile
-
-
-def _validate_model_profiles(value: Any) -> Dict[str, str]:
-    profiles = _validate_mapping(value, "anthropic_responses_model_profiles")
-    for model, profile in profiles.items():
-        if not model.strip():
-            raise ValueError("'anthropic_responses_model_profiles' model names must not be empty")
-        _validate_wire_profile(profile, f"anthropic_responses_model_profiles.{model}")
-    return dict(profiles)
 
 
 @dashboard_bp.route("/", methods=["GET"])
@@ -229,151 +138,8 @@ def api_runtime_config_update():
     if not isinstance(payload, dict):
         return jsonify({"error": "Invalid JSON body"}), 400
 
-    allowed_keys = {
-        "account_type",
-        "vscode_version",
-        "api_version",
-        "copilot_version",
-        "system_prompt_remove",
-        "tool_result_suffix_remove",
-        "system_prompt_add",
-        "max_connection_retries",
-        "upstream_read_timeout",
-        "sse_keepalive_interval",
-        "auto_remove_encrypted_content_on_parse_error",
-        "auto_trim_excess_prompt_images",
-        "request_log_retention_days",
-        "log_webiq_requests",
-        "log_anysearch_requests",
-        "disable_onedrive_access",
-        "anthropic_responses_compat_enabled",
-        "anthropic_responses_wire_profile",
-        "anthropic_responses_model_profiles",
-        "model_mappings",
-        "chat_completions_model_support",
-    }
-    unknown_keys = sorted(set(payload.keys()) - allowed_keys)
-    if unknown_keys:
-        return jsonify({"error": f"Unknown config key(s): {', '.join(unknown_keys)}"}), 400
-
     try:
-        if "account_type" in payload:
-            account_type = payload["account_type"]
-            if not isinstance(account_type, str) or account_type not in ALLOWED_ACCOUNT_TYPES:
-                raise ValueError("'account_type' must be one of: individual, business, enterprise")
-            state.account_type = account_type
-
-        if "vscode_version" in payload:
-            if not isinstance(payload["vscode_version"], str):
-                raise ValueError("'vscode_version' must be a string")
-            state.vscode_version = payload["vscode_version"]
-
-        if "api_version" in payload:
-            if not isinstance(payload["api_version"], str):
-                raise ValueError("'api_version' must be a string")
-            state.api_version = payload["api_version"]
-
-        if "copilot_version" in payload:
-            if not isinstance(payload["copilot_version"], str):
-                raise ValueError("'copilot_version' must be a string")
-            state.copilot_version = payload["copilot_version"]
-
-        if "system_prompt_remove" in payload:
-            state.system_prompt_remove = _validate_string_list(payload["system_prompt_remove"], "system_prompt_remove")
-
-        if "tool_result_suffix_remove" in payload:
-            state.tool_result_suffix_remove = _validate_string_list(payload["tool_result_suffix_remove"], "tool_result_suffix_remove")
-
-        if "system_prompt_add" in payload:
-            state.system_prompt_add = _validate_string_list(payload["system_prompt_add"], "system_prompt_add")
-
-        if "max_connection_retries" in payload:
-            retries = payload["max_connection_retries"]
-            if not isinstance(retries, int) or retries < 0:
-                raise ValueError("'max_connection_retries' must be an integer >= 0")
-            state.max_connection_retries = retries
-
-        if "upstream_read_timeout" in payload:
-            timeout = payload["upstream_read_timeout"]
-            if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout < 0:
-                raise ValueError("'upstream_read_timeout' must be an integer >= 0")
-            state.upstream_read_timeout = timeout
-
-        if "sse_keepalive_interval" in payload:
-            interval = payload["sse_keepalive_interval"]
-            if not isinstance(interval, int) or isinstance(interval, bool) or interval < 0:
-                raise ValueError("'sse_keepalive_interval' must be an integer >= 0")
-            state.sse_keepalive_interval = interval
-
-        if "auto_remove_encrypted_content_on_parse_error" in payload:
-            flag = payload["auto_remove_encrypted_content_on_parse_error"]
-            if not isinstance(flag, bool):
-                raise ValueError("'auto_remove_encrypted_content_on_parse_error' must be a boolean")
-            state.auto_remove_encrypted_content_on_parse_error = flag
-
-        if "auto_trim_excess_prompt_images" in payload:
-            state.auto_trim_excess_prompt_images = _validate_bool(
-                payload["auto_trim_excess_prompt_images"], "auto_trim_excess_prompt_images"
-            )
-
-        if "request_log_retention_days" in payload:
-            state.request_log_retention_days = validate_retention_days(
-                payload["request_log_retention_days"])
-
-        if "log_webiq_requests" in payload:
-            log_webiq = payload["log_webiq_requests"]
-            if not isinstance(log_webiq, bool):
-                raise ValueError("'log_webiq_requests' must be a boolean")
-            state.log_webiq_requests = log_webiq
-        if "log_anysearch_requests" in payload:
-            state.log_anysearch_requests = _validate_bool(
-                payload["log_anysearch_requests"], "log_anysearch_requests")
-
-        if "disable_onedrive_access" in payload:
-            disable_onedrive = payload["disable_onedrive_access"]
-            if not isinstance(disable_onedrive, bool):
-                raise ValueError("'disable_onedrive_access' must be a boolean")
-            state.disable_onedrive_access = disable_onedrive
-
-        if "anthropic_responses_compat_enabled" in payload:
-            state.anthropic_responses_compat_enabled = _validate_bool(
-                payload["anthropic_responses_compat_enabled"],
-                "anthropic_responses_compat_enabled",
-            )
-
-        if "anthropic_responses_wire_profile" in payload:
-            state.anthropic_responses_wire_profile = _validate_wire_profile(
-                payload["anthropic_responses_wire_profile"],
-                "anthropic_responses_wire_profile",
-            )
-
-        if "anthropic_responses_model_profiles" in payload:
-            state.anthropic_responses_model_profiles = _validate_model_profiles(
-                payload["anthropic_responses_model_profiles"]
-            )
-
-        if "model_mappings" in payload:
-            mappings = payload["model_mappings"]
-            if not isinstance(mappings, dict):
-                raise ValueError("'model_mappings' must be an object")
-            exact = _validate_mapping(mappings.get("exact", {}), "model_mappings.exact")
-            prefix = _validate_mapping(mappings.get("prefix", {}), "model_mappings.prefix")
-            model_mappings.exact_mappings = exact
-            model_mappings.prefix_mappings = prefix
-
-        if "chat_completions_model_support" in payload:
-            exact, prefix = _validate_endpoint_support(
-                payload["chat_completions_model_support"],
-                "chat_completions_model_support",
-            )
-            chat_completions_model_support.exact_model_names = exact
-            chat_completions_model_support.prefix_model_names = prefix
-
-            if state.models:
-                from ..api_helpers import apply_configured_chat_completions_support
-
-                apply_configured_chat_completions_support(state.models)
-
+        settings.apply_runtime_update(payload, state)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
 

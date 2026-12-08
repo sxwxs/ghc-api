@@ -4,6 +4,7 @@ from unittest import mock
 import pytest
 import yaml
 
+from ghc_api.lib import upstream as upstream_lib
 from ghc_api import api_helpers
 from ghc_api.main import apply_upstream_config, configure_ghe_endpoint
 from ghc_api.state import state
@@ -14,7 +15,7 @@ def test_copilot_base_url_override_takes_precedence():
     old = state.copilot_api_base_url
     try:
         state.copilot_api_base_url = "http://127.0.0.1:18400/"
-        assert api_helpers.get_copilot_base_url() == "http://127.0.0.1:18400"
+        assert upstream_lib.get_copilot_base_url() == "http://127.0.0.1:18400"
     finally:
         state.copilot_api_base_url = old
 
@@ -23,7 +24,7 @@ def test_github_base_url_override_takes_precedence():
     old = state.github_api_base_url
     try:
         state.github_api_base_url = "http://127.0.0.1:18401/"
-        assert api_helpers.get_github_api_base_url() == "http://127.0.0.1:18401"
+        assert upstream_lib.get_github_api_base_url() == "http://127.0.0.1:18401"
     finally:
         state.github_api_base_url = old
 

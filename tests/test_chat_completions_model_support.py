@@ -232,9 +232,9 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
             b'data: {"type":"response.completed","response":{"output":[]}}',
         ]
         with (
-            mock.patch("ghc_api.routes.openai.ensure_copilot_token"),
-            mock.patch("ghc_api.routes.openai.get_copilot_headers", return_value={}),
-            mock.patch("ghc_api.routes.openai.requests.post", return_value=upstream) as post,
+            mock.patch("ghc_api.lib.upstream.ensure_copilot_token"),
+            mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={}),
+            mock.patch("ghc_api.lib.upstream.post", return_value=upstream) as post,
         ):
             response = create_app().test_client().post("/v1/chat/completions", json={
                 "model": model, "messages": [{"role": "user", "content": "Reply with OK."}],
@@ -431,7 +431,7 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         }
 
         with app.test_request_context("/v1/chat/completions"):
-            with mock.patch("ghc_api.routes.openai.requests.post", return_value=FakeResponse()):
+            with mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()):
                 response = chat_completions_via_responses(
                     payload=payload,
                     headers={},
@@ -594,7 +594,7 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         app = create_app()
 
         with app.test_request_context("/v1/chat/completions"):
-            with mock.patch("ghc_api.routes.openai.requests.post", return_value=FakeResponse()):
+            with mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()):
                 response = stream_chat_completions(
                     payload={"model": "claude-sonnet-4.6", "stream": True},
                     headers={},
@@ -640,7 +640,7 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         before = cache.request_count
 
         with app.test_request_context("/v1/chat/completions"):
-            with mock.patch("ghc_api.routes.openai.requests.post", return_value=FakeResponse()):
+            with mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()):
                 response = stream_chat_completions(
                     payload={"model": "gpt-5", "stream": True},
                     headers={},
