@@ -77,6 +77,9 @@ proxies:
         headers:
           anthropic-version: "2023-06-01"
           x-api-key: "${ANTHROPIC_API_KEY}"
+        # Optional: also send the client's anthropic-beta tokens, added to any
+        # configured above. Needed by clients that use beta-gated body fields.
+        forward_anthropic_beta: false
         # Optional, opt-in forwarding of one client header per binding.
         # A missing client value is generated; a supplied one must be a UUID v4
         # and is echoed back on the response. Credential names, structural

@@ -357,11 +357,12 @@ Outbound headers are merged in this order:
 3. API `headers`
 4. Model `headers`
 5. Model API `headers`
-6. Dynamic header bindings
-7. Affinity header
-8. Upstream authentication
+6. Client `anthropic-beta` tokens, added to the configured value (only on a Messages API with `forward_anthropic_beta: true`)
+7. Dynamic header bindings
+8. Affinity header
+9. Upstream authentication
 
-Later values override earlier values, case-insensitively for steps 6–8. Authentication is applied last: a binding or affinity header with the same name cannot replace the credential. Use distinct names if the upstream needs both authentication and routing values.
+Later values override earlier values, case-insensitively for steps 6–9. Authentication is applied last: a binding or affinity header with the same name cannot replace the credential. Use distinct names if the upstream needs both authentication and routing values.
 
 Empty string values are preserved. Static headers replaced by upstream authentication or dynamic bindings do not require their `${ENV_VAR}` placeholders to be set.
 
@@ -372,7 +373,7 @@ headers:
   X-Tenant: "${PRIVATE_LLM_TENANT}"
 ```
 
-Incoming client headers are not forwarded, except for the names explicitly listed in `header_bindings` below. In particular, a ghc-api user token is never reused as an upstream credential.
+Incoming client headers are not forwarded, except for the names explicitly listed in `header_bindings` below and, on a Messages API that opts in, `anthropic-beta` (see [Client beta tokens](#client-beta-tokens)). In particular, a ghc-api user token is never reused as an upstream credential.
 
 ## Dynamic header bindings
 
@@ -536,6 +537,25 @@ curl http://127.0.0.1:8313/proxy/example-decision/v1/systemone \
 The Messages API is passed through without OpenAI translation. Both JSON and Anthropic SSE responses are supported. When `response_model: public` is configured, the top-level model in a JSON response and `message_start.message.model` in a stream are rewritten to the public model id; use `preserve` for byte-equivalent model values.
 
 Configure required Anthropic headers such as `anthropic-version`, `anthropic-beta`, and `x-api-key` in the profile/API/model header sections. There is currently no configured-proxy `/v1/messages/count_tokens` route.
+
+### Client beta tokens
+
+Some Messages body fields are accepted only together with an `anthropic-beta` token, for example `thinking.block_binding` with `thinking-binding-controls-2026-08-01`. The body is forwarded as-is but client headers are not, so such a request reaches the upstream without its token and is rejected, typically with an error naming the missing beta. Clients that choose their betas per request, such as GitHub Copilot CLI with an Anthropic provider, need their tokens to travel with the body:
+
+```yaml
+apis:
+  messages:
+    upstream_url: https://private-llm.example.com/v1/messages
+    forward_anthropic_beta: true
+    headers:
+      anthropic-version: "2023-06-01"
+      anthropic-beta: context-1m-2025-08-07   # optional; always sent
+```
+
+- Off by default: a client `anthropic-beta` header is then ignored, as before.
+- When on, the client's comma-separated tokens are added after the configured ones; duplicates and empty entries are dropped. A request without the header gets the configured value unchanged.
+- Only `anthropic-beta` is affected; other client headers are still not forwarded. The setting is accepted only on the `messages` API.
+- Every token the client sends reaches the upstream. Leave it off when an upstream rejects tokens it does not support and its clients send such tokens.
 
 ## Client configuration
 

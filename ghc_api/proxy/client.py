@@ -67,6 +67,17 @@ def _set_header(headers: Dict[str, str], name: str, value: str) -> None:
     headers[name] = value
 
 
+def _beta_tokens(*values: str) -> list:
+    """Comma-separated anthropic-beta values as one ordered, de-duplicated token list."""
+    tokens = []
+    for value in values:
+        for token in value.split(","):
+            token = token.strip()
+            if token and token not in tokens:
+                tokens.append(token)
+    return tokens
+
+
 def transform_payload(
     payload: dict,
     api: ProxyApiConfig,
@@ -112,6 +123,7 @@ class ProxyRuntime:
         auth_provider: ProxyAuthProvider,
         affinity_token: Optional[str],
         dynamic_headers: Dict[str, str],
+        client_anthropic_betas: Tuple[str, ...] = (),
     ) -> Dict[str, str]:
         token = auth_provider.get_token()
         overridden_names = {name.lower() for name in dynamic_headers}
@@ -121,6 +133,12 @@ class ProxyRuntime:
             profile.headers, api.headers, model.headers, model_api.headers,
             overridden_names=overridden_names,
         )
+        if client_anthropic_betas:
+            # Configured tokens stay first; the client's are added, not substituted.
+            configured = [value for name, value in headers.items() if name.lower() == "anthropic-beta"]
+            betas = _beta_tokens(*configured, *client_anthropic_betas)
+            if betas:
+                _set_header(headers, "anthropic-beta", ",".join(betas))
         for name, value in dynamic_headers.items():
             # Dynamic values win even when a static header uses different casing.
             _set_header(headers, name, value)
@@ -156,6 +174,7 @@ class ProxyRuntime:
         affinity_key_value: Optional[str],
         initial_affinity_token: Optional[str],
         dynamic_headers: Dict[str, str],
+        client_anthropic_betas: Tuple[str, ...] = (),
     ) -> requests.Response:
         auth_provider = self._auth_provider(profile)
         connection_attempt = 0
@@ -166,7 +185,8 @@ class ProxyRuntime:
             if profile.affinity.enabled and affinity_key_value is not None:
                 affinity_token = self.affinity_store.get(affinity_key_value) or affinity_token
             headers = self._build_headers(
-                profile, api, model, model_api, auth_provider, affinity_token, dynamic_headers
+                profile, api, model, model_api, auth_provider, affinity_token, dynamic_headers,
+                client_anthropic_betas,
             )
             try:
                 response = requests.post(
@@ -209,6 +229,7 @@ class ProxyRuntime:
         payload: dict,
         stream: bool,
         dynamic_headers: Optional[Dict[str, str]] = None,
+        client_anthropic_betas: Tuple[str, ...] = (),
     ) -> ProxyUpstreamResult:
         upstream_payload = transform_payload(payload, api, model, model_api)
         key: Optional[str] = None
@@ -233,6 +254,7 @@ class ProxyRuntime:
                         key,
                         affinity_token,
                         dynamic_headers or {},
+                        client_anthropic_betas,
                     )
             else:
                 response = self._post_with_retries(
@@ -245,6 +267,7 @@ class ProxyRuntime:
                     key,
                     affinity_token,
                     dynamic_headers or {},
+                    client_anthropic_betas,
                 )
         except ProxyAuthError as exc:
             raise ProxyRequestError(str(exc)) from exc

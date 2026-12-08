@@ -360,6 +360,9 @@ def _handle_proxy_request(profile_name: str, api_name: str):
             payload=payload,
             stream=use_streaming,
             dynamic_headers=dynamic_headers,
+            client_anthropic_betas=(
+                tuple(request.headers.getlist("anthropic-beta")) if api.forward_anthropic_beta else ()
+            ),
         )
     except ProxyRequestError as exc:
         # A read timeout means the upstream got the request and may bill it.
