@@ -130,6 +130,57 @@ def test_streaming_chat_completions_initial_connection_error_returns_504(chat_cl
     assert record["state"] == "error"
 
 
+def test_streaming_chat_completions_error_body_read_failure_returns_504(chat_client):
+    client, cache = chat_client
+
+    class _BrokenErrorBody(_FakeUpstreamResponse):
+        @property
+        def text(self):
+            raise requests.exceptions.ChunkedEncodingError("connection dropped mid-body")
+
+        @text.setter
+        def text(self, value):
+            pass
+
+    upstream = _BrokenErrorBody(413, headers={"Content-Type": "application/json"})
+
+    with mock.patch.object(openai.requests, "post", return_value=upstream):
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
+        )
+
+    assert response.status_code == 504
+    assert response.get_json() == {"error": "Upstream connection error: ChunkedEncodingError"}
+    assert upstream.closed
+
+    # The request must be finalized, not left in flight in the live view.
+    record = _only_record(cache)
+    assert record["status_code"] == 504
+    assert record["state"] == "error"
+
+
+def test_streaming_chat_completions_error_log_failure_still_returns_upstream_error(chat_client, monkeypatch):
+    client, cache = chat_client
+    error_body = json.dumps({"error": {"message": "Rate limited"}})
+    upstream = _FakeUpstreamResponse(429, body=error_body, headers={"Content-Type": "application/json"})
+    monkeypatch.setattr(openai, "log_error_request", mock.Mock(side_effect=OSError("disk full")))
+
+    with mock.patch.object(openai.requests, "post", return_value=upstream):
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
+        )
+
+    assert response.status_code == 429
+    assert response.get_json() == {"error": {"message": "Rate limited"}}
+    assert upstream.closed
+
+    record = _only_record(cache)
+    assert record["status_code"] == 429
+    assert record["state"] == "error"
+
+
 def test_streaming_chat_completions_gemini_retry_upstream_http_error_emits_sse_error(chat_client):
     client, cache = chat_client
     empty_chunk = {
@@ -202,6 +253,41 @@ def test_chat_completions_posts_compact_utf8_json_without_ascii_escaping(chat_cl
 
     record = _only_record(cache)
     assert record["request_size"] == len(raw_body)
+
+
+def test_chat_completions_forwards_and_logs_lone_surrogate_as_json_escape(chat_client):
+    client, cache = chat_client
+    # A client that truncated an emoji mid-pair sends an unpaired high surrogate.
+    raw_request = (
+        b'{"model":"gemini-4-neon","stream":true,'
+        b'"messages":[{"role":"user","content":"'
+        + "中文 cut ".encode("utf-8")
+        + b'\\ud83d"}]}'
+    )
+    ok_chunk = {
+        "id": "chatcmpl-1",
+        "model": "gemini-4-neon",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+    }
+    upstream = _FakeUpstreamResponse(200, chunks=[ok_chunk])
+
+    with mock.patch.object(openai.requests, "post", return_value=upstream) as post:
+        response = client.post("/v1/chat/completions", data=raw_request, content_type="application/json")
+        response.get_data()  # finish the stream so the request is logged
+
+    assert response.status_code == 200
+    # Forwarded escaped for the lone surrogate while keeping CJK compact UTF-8.
+    raw_body = post.call_args.kwargs["data"]
+    assert "中文 cut ".encode("utf-8") + b'\\ud83d"' in raw_body
+    assert json.loads(raw_body)["messages"][0]["content"] == "中文 cut \ud83d"
+
+    # Read back from the request log, not from memory: the write must not fail.
+    record = _only_record(cache)
+    assert record is not None
+    assert record["state"] == "completed"
+    assert record["request_size"] == len(raw_body)
+    assert record["request_body"]["messages"][0]["content"] == "中文 cut \ud83d"
+    assert record["original_request_body"]["messages"][0]["content"] == "中文 cut \ud83d"
 
 
 def test_non_streaming_chat_completions_preserves_413_plain_text_content_type(chat_client):
