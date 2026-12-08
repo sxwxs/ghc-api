@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 import requests
 
+from ..counters import counters
 from .affinity import ProxyAffinityStore, affinity_key
 from .auth import ProxyAuthError, ProxyAuthProvider
 from .config import (
@@ -46,6 +47,13 @@ class ProxyUpstreamResult:
 
 # Upstream response headers that tell a client when it may retry.
 RETRY_HINT_HEADERS = ("retry-after", "retry-after-ms")
+
+# Dashboard "Proxy Activity" counters, so retries are never silent.
+COUNTER_RETRY = "proxy.rate_limit_retry"
+COUNTER_RETRY_SUCCEEDED = "proxy.rate_limit_retry_succeeded"
+COUNTER_RETRY_GAVE_UP = "proxy.rate_limit_retry_gave_up"
+# A gauge: requests between their first matched error and their final response.
+COUNTER_RETRY_WAITING = "proxy.rate_limit_retry_waiting"
 
 
 def rate_limit_headers(headers: Mapping[str, str]) -> Dict[str, str]:
@@ -337,6 +345,10 @@ class ProxyRuntime:
 
         def result(response: requests.Response, stopped_by: Optional[str] = None) -> ProxyUpstreamResult:
             record = None
+            if stopped_by:
+                counters.incr(COUNTER_RETRY_GAVE_UP)
+            elif retries and 200 <= response.status_code < 300:
+                counters.incr(COUNTER_RETRY_SUCCEEDED)
             if retries or stopped_by:
                 record = {
                     "retries": retries,
@@ -347,43 +359,52 @@ class ProxyRuntime:
                 }
             return ProxyUpstreamResult(response=response, payload=upstream_payload, rate_limit_retry=record)
 
-        while True:
-            response = self._post_once(
-                profile, api, model, model_api, upstream_payload, stream,
-                dynamic_headers or {}, client_anthropic_betas,
-            )
-            if rule is None or not matches_rate_limit_rule(rule, response):
-                return result(response)
-
-            retry_after = retry_after_seconds(response.headers)
-            stopped_by: Optional[str] = None
-            delay = 0.0
-            if retries >= rule.max_retries:
-                stopped_by = "max_retries"
-            else:
-                delay = rate_limit_backoff_seconds(rule, retries, self._random)
-                if rule.honor_retry_after and retry_after is not None:
-                    delay = max(delay, retry_after)
-                if self._clock() - started + delay > rule.max_total_wait_seconds:
-                    stopped_by = "max_total_wait"
-            hint = "none" if retry_after is None else f"{retry_after:g}s"
-            if stopped_by is not None:
-                print(
-                    f"{label}: upstream {response.status_code} matched rate_limit_retry; giving up after "
-                    f"{retries} retr{'y' if retries == 1 else 'ies'} and {waited:.0f}s "
-                    f"(stopped by {stopped_by}, Retry-After: {hint})"
+        waiting = False
+        try:
+            while True:
+                response = self._post_once(
+                    profile, api, model, model_api, upstream_payload, stream,
+                    dynamic_headers or {}, client_anthropic_betas,
                 )
-                return result(response, stopped_by)
+                if rule is None or not matches_rate_limit_rule(rule, response):
+                    return result(response)
 
-            print(
-                f"{label}: upstream {response.status_code} matched rate_limit_retry; retry "
-                f"{retries + 1}/{rule.max_retries} in {delay:.1f}s (Retry-After: {hint}, "
-                f"waited {waited:.0f}s of {rule.max_total_wait_seconds:g}s)"
-            )
-            response.close()
-            self._sleep(delay)
-            waited += delay
-            retries += 1
+                retry_after = retry_after_seconds(response.headers)
+                stopped_by: Optional[str] = None
+                delay = 0.0
+                if retries >= rule.max_retries:
+                    stopped_by = "max_retries"
+                else:
+                    delay = rate_limit_backoff_seconds(rule, retries, self._random)
+                    if rule.honor_retry_after and retry_after is not None:
+                        delay = max(delay, retry_after)
+                    if self._clock() - started + delay > rule.max_total_wait_seconds:
+                        stopped_by = "max_total_wait"
+                hint = "none" if retry_after is None else f"{retry_after:g}s"
+                if stopped_by is not None:
+                    print(
+                        f"{label}: upstream {response.status_code} matched rate_limit_retry; giving up after "
+                        f"{retries} retr{'y' if retries == 1 else 'ies'} and {waited:.0f}s "
+                        f"(stopped by {stopped_by}, Retry-After: {hint})"
+                    )
+                    return result(response, stopped_by)
+
+                print(
+                    f"{label}: upstream {response.status_code} matched rate_limit_retry; retry "
+                    f"{retries + 1}/{rule.max_retries} in {delay:.1f}s (Retry-After: {hint}, "
+                    f"waited {waited:.0f}s of {rule.max_total_wait_seconds:g}s)"
+                )
+                if not waiting:
+                    waiting = True
+                    counters.incr(COUNTER_RETRY_WAITING)
+                counters.incr(COUNTER_RETRY)
+                response.close()
+                self._sleep(delay)
+                waited += delay
+                retries += 1
+        finally:
+            if waiting:
+                counters.incr(COUNTER_RETRY_WAITING, -1)
 
     def _post_once(
         self,

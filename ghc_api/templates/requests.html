@@ -1057,6 +1057,23 @@
             return `${Number(item.ttft).toFixed(2)}s`;
         }
 
+        // A configured proxy's rate-limit retries for one request, as plain text
+        // (see "Rate-limit retries" in docs/features/upstream-proxy.md).
+        function formatRateLimitRetry(retry) {
+            const retries = Number(retry.retries) || 0;
+            const parts = [
+                `${retries} ${retries === 1 ? 'retry' : 'retries'}`,
+                `waited ${Number(retry.waited_seconds) || 0}s`,
+            ];
+            if (retry.stopped_by) {
+                parts.push(`gave up (${retry.stopped_by})`);
+            }
+            if (retry.retry_after_seconds !== null && retry.retry_after_seconds !== undefined) {
+                parts.push(`upstream Retry-After ${Number(retry.retry_after_seconds)}s`);
+            }
+            return parts.join(', ');
+        }
+
         function escapeHtml(text) {
             const div = document.createElement('div');
             div.textContent = text;
@@ -1915,6 +1932,10 @@
                     <label>Status Code</label>
                     <div class="value">${statusCode}</div>
                 </div>
+                ${data.upstream_rate_limit_retry ? `<div class="overview-item">
+                    <label>Rate-limit Retries</label>
+                    <div class="value">${escapeHtml(formatRateLimitRetry(data.upstream_rate_limit_retry))}</div>
+                </div>` : ''}
                 <div class="overview-item">
                     <label>Duration</label>
                     <div class="value">${duration}</div>

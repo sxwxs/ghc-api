@@ -596,14 +596,22 @@ proxies:
 - **Exact match only.** The status must be equal, the body must be JSON, and every path must hold a value of the same JSON type and value (`429` does not match `"429"`). Any other response, including a different error code, a non-JSON body or another status, goes to the client at once. Unknown keys inside `rate_limit_retry` are configuration errors, so a typo cannot silently fall back to a default.
 - **Only before the client sees anything.** Retries happen before ghc-api starts its response, so the client receives either the eventual result or the last upstream error, never part of one. An error inside a successful (2xx) stream is never retried.
 - **Backoff.** Retry *n* waits `min(max_delay_seconds, initial_delay_seconds × 2^n)` scaled by a random 50–100 %, so parallel sessions do not retry in lockstep. A `Retry-After` hint raises the wait to at least that value.
-- **Budget.** Retrying stops after `max_retries`, or when the next wait would end later than `max_total_wait_seconds` after the first attempt started (upstream response times count). The last upstream error is then returned unchanged, so a `Retry-After` longer than the remaining budget returns the error at once.
+- **Budget.** Retrying stops after `max_retries`, or when the next wait would end later than `max_total_wait_seconds` after the first attempt started (upstream response times count). The last upstream error is then returned unchanged, so a `Retry-After` longer than the remaining budget returns the error at once. The budget decides when the last retry starts, not how long that attempt takes.
 - **Same request.** Each retry sends the same body with freshly built headers (a refreshed command token, the current affinity token). Connection retries and the single 401 credential refresh still happen inside each attempt. A quota reservation is taken once and refunded only if the final response fails.
 
 Choose `max_total_wait_seconds` so that it plus the upstream's usual time to the first response header stays below the client's timeout; the client is waiting for headers all along. Pi's Anthropic SDK client and Node's default headers timeout are 300 seconds; the Anthropic and OpenAI SDK defaults are 600 seconds. Client retries add to this: a client that retries a 429 three times can wait for up to four budgets before it reports the error.
 
 A waiting request holds one server thread (`server_threads`). ghc-api does not notice a client that disconnects during the wait, so a cancelled request keeps being retried until it succeeds or the budget ends; a successful response is then dropped when writing to the client fails.
 
-The console logs each retry and each give-up. When the rule matched at least once, the request log record carries `upstream_rate_limit_retry`:
+Retries are never silent:
+
+- The console logs each retry and each give-up.
+- The dashboard's **Proxy Activity** panel counts retries sent, requests that succeeded after retrying, requests that gave up, and requests in retry right now (`proxy.rate_limit_retry*` counters; in memory, reset on restart).
+- The request detail **Overview** shows **Rate-limit Retries** for every request whose rule matched, for example `2 retries, waited 15s` or `8 retries, waited 190s, gave up (max_total_wait)`.
+
+A request is listed only once the upstream has answered, so a request still waiting between retries shows up in the console and the "in rate-limit retry now" counter, not yet in the request list. A retry that ends in a connection failure returns 503 without a request log record; the counters still include it.
+
+When the rule matched at least once, the request log record carries `upstream_rate_limit_retry`:
 
 ```json
 {"retries": 2, "waited_seconds": 15.0, "stopped_by": null, "retry_after_seconds": null}
@@ -611,7 +619,7 @@ The console logs each retry and each give-up. When the rule matched at least onc
 
 `stopped_by` is `null` when the upstream finally answered with something else, otherwise `max_retries` or `max_total_wait`. `retry_after_seconds` comes from the last matched response and shows whether the upstream sends a retry hint at all.
 
-Independently of this rule, every non-2xx upstream response returned to the client keeps its `Retry-After` and `retry-after-ms` headers, and the request log records the upstream's rate-limit headers (names containing `ratelimit`, plus `retry-after`, `retry-after-ms` and `x-should-retry`) as `upstream_rate_limit_headers`.
+Independently of this rule, every upstream error response (status 400 or above) returned to the client keeps its `Retry-After` and `retry-after-ms` headers, and the request log records the upstream's rate-limit headers (names containing `ratelimit`, plus `retry-after`, `retry-after-ms` and `x-should-retry`) as `upstream_rate_limit_headers`.
 
 ## Client configuration
 

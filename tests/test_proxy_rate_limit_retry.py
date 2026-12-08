@@ -2,15 +2,21 @@
 
 import copy
 import json
+import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import requests
 import yaml
 
 from ghc_api.app import create_app
 from ghc_api.cache import cache
+from ghc_api.counters import counters
+from ghc_api.proxy import ProxyRequestError
 from ghc_api.proxy.affinity import ProxyAffinityStore
 from ghc_api.proxy.client import ProxyRuntime, retry_after_seconds
 from ghc_api.proxy.config import ProxyConfigError, ProxyRegistry, parse_proxy_config
@@ -105,7 +111,10 @@ class FakeClock:
 
         def post(*args, **kwargs):
             self.now += self.latency
-            return pending.pop(0)
+            response = pending.pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
 
         return post
 
@@ -177,13 +186,17 @@ class RetryAfterParsingTest(unittest.TestCase):
 
 
 class RateLimitRetryRuntimeTest(unittest.TestCase):
-    def post(self, *responses, rule=None, drop_rule=False, jitter=1.0, latency=0.0):
+    def setUp(self):
+        counters.reset()
+        self.addCleanup(counters.reset)
+
+    def post(self, *responses, rule=None, drop_rule=False, jitter=1.0, latency=0.0, sleep=None):
         profile = parse_proxy_config(config_with(rule, drop_rule)).profiles["demo"]
         api, model, model_api = profile.resolve("messages", "demo-model")
         clock = FakeClock(latency)
         runtime = ProxyRuntime(
             registry=ProxyRegistry(Path("missing-config.yaml")),
-            sleep=clock.sleep, clock=clock, random_fn=lambda: jitter,
+            sleep=sleep or clock.sleep, clock=clock, random_fn=lambda: jitter,
         )
         with mock.patch("ghc_api.proxy.client.requests.post", side_effect=clock.responses(*responses)) as post:
             result = runtime.post(profile, api, model, model_api, {"model": "demo-model"}, True,
@@ -284,6 +297,50 @@ class RateLimitRetryRuntimeTest(unittest.TestCase):
             "retries": 0, "waited_seconds": 0.0, "stopped_by": "max_total_wait", "retry_after_seconds": 300.0,
         })
 
+    def test_counters_show_retries_and_their_outcome(self):
+        self.post(rate_limited(), rate_limited(), FakeResponse(payload={}))
+        self.assertEqual(counters.snapshot(), {
+            "proxy.rate_limit_retry": 2,
+            "proxy.rate_limit_retry_succeeded": 1,
+            "proxy.rate_limit_retry_waiting": 0,
+        })
+
+        counters.reset()
+        self.post(rate_limited(), rate_limited(), rate_limited(), rule=rule_with(max_retries=2))
+        self.assertEqual(counters.snapshot(), {
+            "proxy.rate_limit_retry": 2,
+            "proxy.rate_limit_retry_gave_up": 1,
+            "proxy.rate_limit_retry_waiting": 0,
+        })
+
+        counters.reset()
+        self.post(rate_limited({"Retry-After": "300"}))
+        self.assertEqual(counters.snapshot(), {"proxy.rate_limit_retry_gave_up": 1})
+
+        counters.reset()
+        self.post(rate_limited(), FakeResponse(status_code=500, payload={"error": "boom"}))
+        self.assertEqual(counters.snapshot(), {
+            "proxy.rate_limit_retry": 1,
+            "proxy.rate_limit_retry_waiting": 0,
+        })
+
+        counters.reset()
+        self.post(FakeResponse(payload={}), rate_limited())
+        self.assertEqual(counters.snapshot(), {})
+
+    def test_waiting_gauge_covers_the_retry_and_survives_a_failed_attempt(self):
+        seen = []
+
+        def sleep(seconds):
+            seen.append(counters.snapshot()["proxy.rate_limit_retry_waiting"])
+
+        with self.assertRaises(ProxyRequestError):
+            self.post(rate_limited(), rate_limited(), requests.exceptions.ConnectionError("down"), sleep=sleep)
+
+        self.assertEqual(seen, [1, 1])
+        self.assertEqual(counters.snapshot()["proxy.rate_limit_retry_waiting"], 0)
+        self.assertEqual(counters.snapshot()["proxy.rate_limit_retry"], 2)
+
     def test_retry_after_can_be_ignored(self):
         _, _, clock = self.post(
             rate_limited({"Retry-After": "300"}), FakeResponse(payload={}),
@@ -316,6 +373,7 @@ class RateLimitRetryRouteTest(unittest.TestCase):
         self.temp_dir.cleanup()
         state.enable_auth = self.saved_enable_auth
         self._reset_cache()
+        counters.reset()
 
     @staticmethod
     def _reset_cache():
@@ -377,6 +435,32 @@ class RateLimitRetryRouteTest(unittest.TestCase):
         self.assertEqual(self.clock.sleeps, [])
         self.assertNotIn("upstream_rate_limit_retry", record)
         self.assertEqual(record["upstream_rate_limit_headers"], {"retry-after-ms": "2500"})
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is required for dashboard UI checks")
+class RateLimitRetryRequestDetailTest(unittest.TestCase):
+    def test_overview_formats_the_retry_record(self):
+        with create_app().test_client() as client:
+            html = client.get("/requests").get_data(as_text=True)
+        script = html.rsplit("<script>", 1)[-1].split("</script>", 1)[0]
+        checked = subprocess.run(["node", "--check"], input=script, text=True, capture_output=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn("formatRateLimitRetry(data.upstream_rate_limit_retry)", script)
+
+        function = re.search(r"function formatRateLimitRetry\(retry\) \{[\s\S]*?\n        \}", script).group(0)
+        cases = [
+            {"retries": 1, "waited_seconds": 5.0, "stopped_by": None, "retry_after_seconds": None},
+            {"retries": 8, "waited_seconds": 190.3, "stopped_by": "max_total_wait", "retry_after_seconds": 30},
+            {"retries": 0, "waited_seconds": 0, "stopped_by": "max_total_wait", "retry_after_seconds": 300.0},
+        ]
+        program = f"{function}\nconsole.log(JSON.stringify({json.dumps(cases)}.map(formatRateLimitRetry)));"
+        result = subprocess.run(["node", "-e", program], text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            "1 retry, waited 5s",
+            "8 retries, waited 190.3s, gave up (max_total_wait), upstream Retry-After 30s",
+            "0 retries, waited 0s, gave up (max_total_wait), upstream Retry-After 300s",
+        ])
 
 
 if __name__ == "__main__":
