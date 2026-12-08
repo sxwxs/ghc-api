@@ -38,7 +38,7 @@ def _imported_modules(path: Path) -> set[str]:
 
 
 def test_bridges_are_pure():
-    forbidden = {"flask", "requests", "cache", "ghc_api.cache"}
+    forbidden = {"flask", "requests", "cache", "ghc_api.cache", "sse", "ghc_api.sse"}
     bridge_files = sorted(
         p for p in (PKG_ROOT / "bridges").glob("*.py") if p.name != "__init__.py"
     )
@@ -92,3 +92,43 @@ def test_all_seven_llm_paths_expose_path_handlers():
         assert isinstance(getattr(mod, "handler", None), PathHandler), (
             f"{mod_name} must expose a PathHandler instance named 'handler'"
         )
+
+
+def test_all_relative_imports_resolve():
+    """Every relative import in ghc_api (including lazy function-body imports) must resolve."""
+    for path in sorted(PKG_ROOT.rglob("*.py")):
+        rel = path.relative_to(REPO_ROOT).with_suffix("")
+        pkg_parts = list(rel.parts)[:-1]
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.ImportFrom) and node.level > 0):
+                continue
+            up = node.level - 1
+            assert up <= len(pkg_parts), f"{path}:{node.lineno} relative level {node.level} out of bounds"
+            base = pkg_parts[: len(pkg_parts) - up] if up > 0 else list(pkg_parts)
+            target = ".".join(base + ([node.module] if node.module else []))
+            mod = importlib.import_module(target)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                if not hasattr(mod, alias.name):
+                    importlib.import_module(f"{target}.{alias.name}")
+
+
+def test_remove_orphaned_tool_results_strips_blocks_and_counts():
+    from ghc_api.counters import counters
+    from ghc_api.lib.orphaned_tools import remove_orphaned_tool_results
+
+    before = counters.snapshot().get("mod.orphaned_tool_cleanup", 0)
+    messages = [
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_orphan", "content": "x"},
+            {"type": "text", "text": "keep"},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_orphan", "content": "only"},
+        ]},
+    ]
+    cleaned = remove_orphaned_tool_results(messages, ["toolu_orphan"])
+    assert cleaned == [{"role": "user", "content": [{"type": "text", "text": "keep"}]}]
+    assert counters.snapshot().get("mod.orphaned_tool_cleanup", 0) == before + 1
