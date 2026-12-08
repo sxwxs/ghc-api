@@ -10,7 +10,7 @@ import queue
 import time
 import uuid
 from datetime import datetime
-from typing import Dict, Generator
+from typing import Dict, Generator, Optional, Union
 
 import requests
 from flask import Blueprint, Response, g, jsonify, request, stream_with_context
@@ -1710,8 +1710,8 @@ def chat_completions():
         if not via_responses and "reasoning_effort" in payload:
             payload["reasoning_effort"] = _model_reasoning_effort(translated_model, payload["reasoning_effort"])
 
-        request_body = _compact_json_dumps(payload)
-        request_size = len(request_body.encode("utf-8"))
+        request_body = _encode_compact_json(payload)
+        request_size = len(request_body)
 
         if via_responses:
             return chat_completions_via_responses(
@@ -1735,6 +1735,7 @@ def chat_completions():
                     payload=payload,
                     stream=False,
                     timeout=state.upstream_read_timeout,
+                    body=request_body,
                 )
                 last_connection_error = None
                 break
@@ -1835,23 +1836,33 @@ def _is_empty_gemini_chat_chunk(chunk: Dict) -> bool:
     return True
 
 
-def _compact_json_dumps(payload: Dict) -> str:
+def _encode_compact_json(payload: Dict) -> bytes:
     """Serialize JSON compactly in UTF-8 without ASCII-escaping non-ASCII text.
 
     Copilot enforces a strict 5 MiB (5,242,880-byte) request body limit on
     ``/chat/completions``. Using ``requests.post(..., json=payload)`` defaults to
     ``ensure_ascii=True`` with spaces after separators, which doubles the byte
     size of CJK/non-ASCII characters and can push large prompts over the limit.
+
+    A lone UTF-16 surrogate (half an emoji, left behind when a client truncates
+    text) has no UTF-8 encoding. JSON emits raw characters only inside strings,
+    where ``backslashreplace`` writes the ``\\udXXX`` escape that ``json=`` used
+    to send and Copilot accepts. Raising instead would fail every later turn,
+    since the surrogate stays in the conversation history.
     """
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8", errors="backslashreplace",
+    )
 
 
-def _post_chat_completions(headers: Dict, payload: Dict, stream: bool, timeout: float):
+def _post_chat_completions(headers: Dict, payload: Dict, stream: bool, timeout: float,
+                           body: Optional[bytes] = None):
     """POST a compact UTF-8 JSON body to Copilot's ``/chat/completions``."""
     post_headers = dict(headers)
     if not any(k.lower() == "content-type" for k in post_headers):
         post_headers["Content-Type"] = "application/json"
-    body = _compact_json_dumps(payload).encode("utf-8")
+    if body is None:
+        body = _encode_compact_json(payload)
     return requests.post(
         f"{get_copilot_base_url()}/chat/completions",
         headers=post_headers,
@@ -1888,7 +1899,7 @@ def _read_upstream_error_response(response) -> tuple:
 
 
 def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
-                            request_body: str, request_size: int, start_time: float,
+                            request_body: Union[str, bytes], request_size: int, start_time: float,
                             original_model: str, translated_model: str,
                             original_request_body: Dict = None,
                             request_headers: Dict = None,
@@ -1912,6 +1923,7 @@ def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
     # Establish the initial upstream response before committing HTTP 200 SSE
     # headers so upstream HTTP errors (e.g. 400, 413, 429, 5xx) are returned
     # with their real status code and body rather than an empty 200 SSE stream.
+    encoded_body = request_body if isinstance(request_body, bytes) else None
     cache.update_request_state(request_id, cache.STATE_SENDING)
     try:
         initial_response = _post_chat_completions(
@@ -1919,8 +1931,39 @@ def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
             payload=payload,
             stream=True,
             timeout=state.upstream_read_timeout,
+            body=encoded_body,
         )
-    except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError) as e:
+        if initial_response.status_code >= 400:
+            # With stream=True the error body is still on the wire, so reading
+            # it can fail like the POST itself; both end as the same 504.
+            try:
+                error_text, parsed_body, content_type = _read_upstream_error_response(initial_response)
+            finally:
+                close = getattr(initial_response, "close", None)
+                if callable(close):
+                    close()
+            duration = round(time.time() - start_time, 2)
+            cache.complete_request(request_id, {
+                "request_body": payload,
+                "response_body": parsed_body,
+                "model": original_model,
+                "translated_model": translated_model if translated_model != original_model else None,
+                "endpoint": "/v1/chat/completions",
+                "status_code": initial_response.status_code,
+                "request_size": request_size,
+                "response_size": len(error_text),
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "duration": duration,
+                "user_id": user_id,
+            })
+            try:
+                log_error_request("/v1/chat/completions", payload, error_text, initial_response.status_code, client_ip)
+            except Exception as exc:
+                print(f"[Stream] Failed to write error log for request {request_id}: {exc}")
+            return Response(error_text, status=initial_response.status_code, content_type=content_type)
+    except requests.exceptions.RequestException as e:
         duration = round(time.time() - start_time, 2)
         print(f"[Stream] Upstream timeout/connection error for request {request_id}: {type(e).__name__}")
         error_body = {"error": f"Upstream connection error: {type(e).__name__}"}
@@ -1940,32 +1983,6 @@ def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
             "user_id": user_id,
         })
         return jsonify(error_body), 504
-
-    if initial_response.status_code >= 400:
-        try:
-            error_text, parsed_body, content_type = _read_upstream_error_response(initial_response)
-        finally:
-            close = getattr(initial_response, "close", None)
-            if callable(close):
-                close()
-        duration = round(time.time() - start_time, 2)
-        log_error_request("/v1/chat/completions", payload, error_text, initial_response.status_code, client_ip)
-        cache.complete_request(request_id, {
-            "request_body": payload,
-            "response_body": parsed_body,
-            "model": original_model,
-            "translated_model": translated_model if translated_model != original_model else None,
-            "endpoint": "/v1/chat/completions",
-            "status_code": initial_response.status_code,
-            "request_size": request_size,
-            "response_size": len(error_text),
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "cache_read_input_tokens": 0,
-            "duration": duration,
-            "user_id": user_id,
-        })
-        return Response(error_text, status=initial_response.status_code, content_type=content_type)
 
     def generate() -> Generator[str, None, None]:
         response_chunks = []
@@ -1995,6 +2012,7 @@ def stream_chat_completions(payload: Dict, headers: Dict, request_id: str,
                         payload=payload,
                         stream=True,
                         timeout=state.upstream_read_timeout,
+                        body=encoded_body,
                     )
                 status_code = response.status_code
                 if status_code >= 400:

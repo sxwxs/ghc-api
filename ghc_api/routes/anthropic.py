@@ -2501,11 +2501,12 @@ def handle_translated_request(anthropic_payload: Dict, request_id: str, start_ti
 
 def _translated_chat_body(payload: Dict) -> bytes:
     """Avoid inflating large multilingual conversations with JSON escapes."""
-    try:
-        return json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
-    except UnicodeEncodeError:
-        # JSON may contain escaped lone surrogates, which UTF-8 cannot encode.
-        return json.dumps(payload, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    # Lone UTF-16 surrogates occur only inside JSON strings; backslashreplace
+    # escapes just those code points as \udXXX without falling back to escaping
+    # the entire payload (which would re-inflate large CJK prompts).
+    return json.dumps(
+        payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"),
+    ).encode("utf-8", errors="backslashreplace")
 
 
 def _translated_chat_error(error: Any, status_code: int) -> Dict:

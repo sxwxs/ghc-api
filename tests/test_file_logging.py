@@ -77,6 +77,17 @@ def test_concurrent_records_remain_whole(log_writer):
     assert all(record["body"] == body for record in records)
 
 
+def test_lone_surrogate_is_written_escaped_and_reads_back(log_writer):
+    # Half an emoji from a client that truncated text mid-pair; UTF-8 cannot
+    # encode it raw, and failing would drop the whole record.
+    write, _, directory = log_writer
+    write({"id": "surrogate", "body": "cut \ud83d, \\\udc00 and 日志🙂"})
+
+    raw = b"".join(path.read_bytes() for path in directory.glob("*.jl"))
+    assert b"cut \\ud83d, \\\\\\udc00 and " + "日志🙂".encode("utf-8") in raw
+    assert read_records(directory) == [{"id": "surrogate", "body": "cut \ud83d, \\\udc00 and 日志🙂"}]
+
+
 def test_disabled_logging_does_not_open_a_file(log_writer, monkeypatch):
     write, flag, directory = log_writer
     if flag is None:

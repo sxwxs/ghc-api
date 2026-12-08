@@ -356,3 +356,10 @@ def test_interrupted_stream_records_error_after_partial_output(translated, monke
     record = cache.get_record("request-id")
     assert record["status_code"] == 500
     assert record["response_body"]["error"]["message"] == "stream interrupted"
+
+
+def test_translated_chat_body_escapes_only_lone_surrogates():
+    payload = {"messages": [{"role": "user", "content": "中文 cut \ud83d"}]}
+    raw = anthropic._translated_chat_body(payload)
+    assert "中文 cut ".encode("utf-8") + b'\\ud83d"' in raw
+    assert json.loads(raw) == payload
