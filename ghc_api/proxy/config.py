@@ -100,6 +100,9 @@ class ProxyApiConfig:
     response_model: str = "preserve"
     headers: Dict[str, str] = field(default_factory=dict)
     header_bindings: Tuple[ProxyHeaderBinding, ...] = ()
+    # Messages only: add the client's anthropic-beta tokens to the configured
+    # ones, because a beta-gated body field is invalid without its token.
+    forward_anthropic_beta: bool = False
 
 
 @dataclass(frozen=True)
@@ -182,7 +185,8 @@ def _parse_headers(value, field_name: str) -> Dict[str, str]:
         if not isinstance(name, str) or not name.strip():
             raise ProxyConfigError(f"'{field_name}' header names must be non-empty strings")
         normalized_name = name.strip()
-        if normalized_name in headers:
+        # Header names are case-insensitive, so two spellings are one header.
+        if normalized_name.lower() in {existing.lower() for existing in headers}:
             raise ProxyConfigError(f"'{field_name}' contains duplicate header '{normalized_name}'")
         if not isinstance(header_value, str):
             raise ProxyConfigError(f"'{field_name}.{normalized_name}' must be a string")
@@ -395,6 +399,13 @@ def _parse_apis(value, field_name: str) -> Dict[str, ProxyApiConfig]:
             raise ProxyConfigError(
                 f"'{field_name}.{api_name}.request_model' must be 'preserve' or 'upstream'"
             )
+        forward_anthropic_beta = _parse_bool(
+            raw.get("forward_anthropic_beta", False), f"{field_name}.{api_name}.forward_anthropic_beta"
+        )
+        if forward_anthropic_beta and api_name != "messages":
+            raise ProxyConfigError(
+                f"'{field_name}.{api_name}.forward_anthropic_beta' is only supported for the messages API"
+            )
         apis[api_name] = ProxyApiConfig(
             name=api_name,
             upstream_url=upstream_url,
@@ -413,6 +424,7 @@ def _parse_apis(value, field_name: str) -> Dict[str, ProxyApiConfig]:
             header_bindings=_parse_header_bindings(
                 raw.get("header_bindings"), f"{field_name}.{api_name}.header_bindings"
             ),
+            forward_anthropic_beta=forward_anthropic_beta,
         )
     if not apis:
         raise ProxyConfigError(f"'{field_name}' must enable at least one supported API")

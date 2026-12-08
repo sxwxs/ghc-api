@@ -224,6 +224,24 @@ class ConfiguredProxyConfigTest(unittest.TestCase):
         with self.assertRaises(ProxyConfigError):
             parse_proxy_config(config)
 
+    def test_anthropic_beta_forwarding_is_opt_in_and_messages_only(self):
+        config = __import__("yaml").safe_load(CONFIG)
+        apis = config["proxies"]["demo-profile"]["apis"]
+        self.assertFalse(parse_proxy_config(config).profiles["demo-profile"].apis["messages"].forward_anthropic_beta)
+        apis["messages"]["forward_anthropic_beta"] = True
+        self.assertTrue(parse_proxy_config(config).profiles["demo-profile"].apis["messages"].forward_anthropic_beta)
+        apis["messages"]["forward_anthropic_beta"] = "yes"
+        with self.assertRaises(ProxyConfigError):
+            parse_proxy_config(config)
+        apis["messages"]["forward_anthropic_beta"] = False
+        for api_name in ("responses", "chat_completions", "systemone"):
+            with self.subTest(api=api_name):
+                apis[api_name]["forward_anthropic_beta"] = True
+                with self.assertRaises(ProxyConfigError):
+                    parse_proxy_config(config)
+                apis[api_name]["forward_anthropic_beta"] = False
+        parse_proxy_config(config)
+
     def test_rejects_header_binding_that_shadows_the_affinity_header(self):
         for field in ("client_name", "upstream_name"):
             for affinity_header in ("X-Route-Token", "x-route-token"):
@@ -308,12 +326,11 @@ class ConfiguredProxyConfigTest(unittest.TestCase):
         profile = parse_proxy_config(config).profiles["demo-profile"]
         self.assertEqual(profile.headers, {"X-Profile": "profile"})
 
-        config["proxies"]["demo-profile"]["headers"] = {
-            "X-Profile": "one",
-            " X-Profile ": "two",
-        }
-        with self.assertRaises(ProxyConfigError):
-            parse_proxy_config(config)
+        for duplicate in (" X-Profile ", "x-profile"):
+            with self.subTest(duplicate=duplicate):
+                config["proxies"]["demo-profile"]["headers"] = {"X-Profile": "one", duplicate: "two"}
+                with self.assertRaises(ProxyConfigError):
+                    parse_proxy_config(config)
 
     def test_unspecified_model_apis_remain_enabled_by_default(self):
         config = __import__("yaml").safe_load(CONFIG)
@@ -413,6 +430,33 @@ class ConfiguredProxyAffinityTest(unittest.TestCase):
 
         self.assertEqual([name for name in headers if name.lower() == "x-route-token"], ["X-Route-Token"])
         self.assertEqual(headers["X-Route-Token"], "route-token")
+
+
+class ConfiguredProxyHeaderMergeTest(unittest.TestCase):
+    @staticmethod
+    def _headers(profile_headers, api_headers, model_headers, client_betas=()):
+        profile = parse_proxy_config({"proxies": {"demo": {
+            "headers": profile_headers,
+            "apis": {"messages": {"upstream_url": "https://gateway.example.test/messages",
+                                   "forward_anthropic_beta": True, "headers": api_headers}},
+            "models": {"demo-model": {"headers": model_headers}},
+        }}}).profiles["demo"]
+        api, model, model_api = profile.resolve("messages", "demo-model")
+        runtime = ProxyRuntime(registry=ProxyRegistry(Path("missing-config.yaml")))
+        return runtime._build_headers(
+            profile, api, model, model_api, ProxyAuthProvider(profile.auth), None, {}, client_betas,
+        )
+
+    def test_a_later_level_replaces_a_header_whatever_its_spelling(self):
+        headers = self._headers({"X-Tenant": "profile"}, {"x-tenant": "api"}, {"X-TENANT": "model"})
+        self.assertEqual({name: value for name, value in headers.items() if name.lower() == "x-tenant"},
+                         {"X-TENANT": "model"})
+
+    def test_client_betas_extend_only_the_effective_configured_value(self):
+        headers = self._headers({"anthropic-beta": "profile-only"}, {}, {"Anthropic-Beta": "model-only"},
+                                ("client-beta",))
+        self.assertEqual({name: value for name, value in headers.items() if name.lower() == "anthropic-beta"},
+                         {"anthropic-beta": "model-only,client-beta"})
 
 
 class ConfiguredProxyAuthTest(unittest.TestCase):
@@ -743,6 +787,57 @@ class ConfiguredProxyRouteTest(unittest.TestCase):
         sent = post.call_args.kwargs["json"]["messages"]
         self.assertEqual(sent[1]["content"], [{"type": "text", "text": "from gemini"}])
         self.assertEqual(sent[2]["content"][0], native)
+
+    def _forward_anthropic_beta(self, enabled=True, configured=None, configured_name="anthropic-beta"):
+        config = __import__("yaml").safe_load(CONFIG)
+        api = config["proxies"]["demo-profile"]["apis"]["messages"]
+        api["forward_anthropic_beta"] = enabled
+        if configured is not None:
+            api["headers"][configured_name] = configured
+        path = self.root / "beta-proxies.yaml"
+        path.write_text(__import__("yaml").safe_dump(config), encoding="utf-8")
+        self.runtime.registry = ProxyRegistry(path)
+
+    def _upstream_betas(self, client_betas):
+        """The anthropic-beta headers the upstream receives for one Messages request."""
+        upstream = FakeResponse(payload={"type": "message", "content": []})
+        with mock.patch("ghc_api.proxy.client.requests.post", return_value=upstream) as post:
+            with self.app.test_client() as client:
+                response = client.post(
+                    "/proxy/demo-profile/v1/messages",
+                    json={"model": "demo-model", "messages": [], "max_tokens": 16},
+                    headers=[("anthropic-beta", value) for value in client_betas],
+                )
+        self.assertEqual(response.status_code, 200)
+        return {name: value for name, value in post.call_args.kwargs["headers"].items()
+                if name.lower() == "anthropic-beta"}
+
+    def test_client_anthropic_beta_is_dropped_unless_forwarding_is_enabled(self):
+        self._forward_anthropic_beta(enabled=False, configured="context-1m-2025-08-07")
+        self.assertEqual(self._upstream_betas(["thinking-binding-controls-2026-08-01"]),
+                         {"anthropic-beta": "context-1m-2025-08-07"})
+
+    def test_forwarded_anthropic_beta_is_added_to_the_configured_tokens(self):
+        for configured_name in ("anthropic-beta", "Anthropic-Beta"):
+            with self.subTest(configured_name=configured_name):
+                self._forward_anthropic_beta(configured="context-1m-2025-08-07, effort-2025-11-24",
+                                             configured_name=configured_name)
+                self.assertEqual(
+                    self._upstream_betas([" thinking-binding-controls-2026-08-01,context-1m-2025-08-07",
+                                          "advanced-tool-use-2025-11-20"]),
+                    {"anthropic-beta": "context-1m-2025-08-07,effort-2025-11-24,"
+                                       "thinking-binding-controls-2026-08-01,advanced-tool-use-2025-11-20"},
+                )
+
+    def test_forwarding_without_client_tokens_keeps_the_configured_header(self):
+        self._forward_anthropic_beta(configured="context-1m-2025-08-07")
+        self.assertEqual(self._upstream_betas([]), {"anthropic-beta": "context-1m-2025-08-07"})
+        self.assertEqual(self._upstream_betas([" , "]), {"anthropic-beta": "context-1m-2025-08-07"})
+        self._forward_anthropic_beta()
+        self.assertEqual(self._upstream_betas([]), {})
+        self.assertEqual(self._upstream_betas([" , "]), {})
+        self.assertEqual(self._upstream_betas(["thinking-binding-controls-2026-08-01"]),
+                         {"anthropic-beta": "thinking-binding-controls-2026-08-01"})
 
     def test_systemone_proxy_passes_decision_request_and_rewrites_model(self):
         upstream = FakeResponse(payload=DECISION_RESPONSE)
