@@ -1,7 +1,7 @@
 """Streaming handler for configured-proxy OpenAI Responses API traffic."""
 
 import json
-from typing import Dict, Iterator
+from typing import Dict, Iterator, Optional
 
 from ..utils import responses_usage_counts
 from ..sse.base import SSEStreamHandler
@@ -18,6 +18,7 @@ class ProxyResponsesStreamHandler(SSEStreamHandler):
         profile_name: str,
         public_model: str,
         rewrite_model: bool,
+        record_fields: Optional[Dict] = None,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -25,6 +26,7 @@ class ProxyResponsesStreamHandler(SSEStreamHandler):
         self.profile_name = profile_name
         self.public_model = public_model
         self.rewrite_model = rewrite_model
+        self.record_fields = dict(record_fields or {})
 
     def on_event(self, event_type: str, event: Dict) -> None:
         if event_type in ("response.completed", "response.incomplete"):
@@ -61,4 +63,5 @@ class ProxyResponsesStreamHandler(SSEStreamHandler):
             "upstream_provider": "configured_proxy",
             "upstream_profile": self.profile_name,
             "upstream_api": "responses",
+            **self.record_fields,
         }

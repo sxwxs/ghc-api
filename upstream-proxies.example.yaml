@@ -88,6 +88,21 @@ proxies:
           - client_name: X-Client-Session
             upstream_name: X-Upstream-Session
             value_type: uuid_v4
+        # Optional: retry one exactly described upstream error inside ghc-api,
+        # before the client receives anything (see docs/features/upstream-proxy.md
+        # "Rate-limit retries"). Keep max_total_wait_seconds plus the upstream's
+        # time to first header below the client's timeout.
+        # rate_limit_retry:
+        #   match:
+        #     status_code: 429
+        #     body:
+        #       error.type: rate_limit_error
+        #       error.code: rate_limited
+        #   max_retries: 8
+        #   initial_delay_seconds: 5
+        #   max_delay_seconds: 60
+        #   max_total_wait_seconds: 210
+        #   honor_retry_after: true
 
     models:
       example-coding-model:

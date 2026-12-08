@@ -557,6 +557,62 @@ apis:
 - Only `anthropic-beta` is affected; other client headers are still not forwarded. The setting is accepted only on the `messages` API.
 - Every token the client sends reaches the upstream. Leave it off when an upstream rejects tokens it does not support and its clients send such tokens.
 
+## Rate-limit retries
+
+An upstream can reject a request with a short-lived rate-limit error. By default ghc-api returns it to the client unchanged, and the client's own retry policy decides what happens next; coding agents often give up after a few seconds and stop the turn. An API can instead retry one precisely described error inside ghc-api, before the client receives anything:
+
+```yaml
+proxies:
+  example-llm:
+    apis:
+      messages:
+        upstream_url: https://private-llm.example.com/v1/messages
+        rate_limit_retry:
+          match:
+            status_code: 429
+            body:
+              error.type: rate_limit_error
+              error.code: rate_limited
+          max_retries: 8
+          initial_delay_seconds: 5
+          max_delay_seconds: 60
+          max_total_wait_seconds: 210
+          honor_retry_after: true
+    models:
+      example-coding-model: {}
+```
+
+| Field | Meaning | Default |
+|---|---|---|
+| `enabled` | turn the rule off without deleting it (it is still validated) | `true` |
+| `match.status_code` | upstream HTTP status, 400–599 | required |
+| `match.body` | dotted JSON paths and the exact value each must hold; at least one | required |
+| `max_retries` | retries after the first attempt | 8 |
+| `initial_delay_seconds` | wait before the first retry; doubles for each later retry | 5 |
+| `max_delay_seconds` | longest single wait from the backoff | 60 |
+| `max_total_wait_seconds` | time from the first upstream attempt after which no retry starts; at most 600 | 210 |
+| `honor_retry_after` | wait at least as long as the upstream's `retry-after-ms` or `Retry-After` | `true` |
+
+- **Exact match only.** The status must be equal, the body must be JSON, and every path must hold a value of the same JSON type and value (`429` does not match `"429"`). Any other response, including a different error code, a non-JSON body or another status, goes to the client at once. Unknown keys inside `rate_limit_retry` are configuration errors, so a typo cannot silently fall back to a default.
+- **Only before the client sees anything.** Retries happen before ghc-api starts its response, so the client receives either the eventual result or the last upstream error, never part of one. An error inside a successful (2xx) stream is never retried.
+- **Backoff.** Retry *n* waits `min(max_delay_seconds, initial_delay_seconds × 2^n)` scaled by a random 50–100 %, so parallel sessions do not retry in lockstep. A `Retry-After` hint raises the wait to at least that value.
+- **Budget.** Retrying stops after `max_retries`, or when the next wait would end later than `max_total_wait_seconds` after the first attempt started (upstream response times count). The last upstream error is then returned unchanged, so a `Retry-After` longer than the remaining budget returns the error at once.
+- **Same request.** Each retry sends the same body with freshly built headers (a refreshed command token, the current affinity token). Connection retries and the single 401 credential refresh still happen inside each attempt. A quota reservation is taken once and refunded only if the final response fails.
+
+Choose `max_total_wait_seconds` so that it plus the upstream's usual time to the first response header stays below the client's timeout; the client is waiting for headers all along. Pi's Anthropic SDK client and Node's default headers timeout are 300 seconds; the Anthropic and OpenAI SDK defaults are 600 seconds. Client retries add to this: a client that retries a 429 three times can wait for up to four budgets before it reports the error.
+
+A waiting request holds one server thread (`server_threads`). ghc-api does not notice a client that disconnects during the wait, so a cancelled request keeps being retried until it succeeds or the budget ends; a successful response is then dropped when writing to the client fails.
+
+The console logs each retry and each give-up. When the rule matched at least once, the request log record carries `upstream_rate_limit_retry`:
+
+```json
+{"retries": 2, "waited_seconds": 15.0, "stopped_by": null, "retry_after_seconds": null}
+```
+
+`stopped_by` is `null` when the upstream finally answered with something else, otherwise `max_retries` or `max_total_wait`. `retry_after_seconds` comes from the last matched response and shows whether the upstream sends a retry hint at all.
+
+Independently of this rule, every non-2xx upstream response returned to the client keeps its `Retry-After` and `retry-after-ms` headers, and the request log records the upstream's rate-limit headers (names containing `ratelimit`, plus `retry-after`, `retry-after-ms` and `x-should-retry`) as `upstream_rate_limit_headers`.
+
 ## Client configuration
 
 ### Pi using Responses
@@ -639,6 +695,7 @@ When ghc-api `enable_auth` is enabled, configure the normal ghc-api user token i
 - Invalid config reload: the last valid proxy snapshot remains active.
 - Credential command failure: only that request returns 503.
 - Upstream connection failure: only that request returns 503.
+- Upstream error matching `rate_limit_retry`: retried within its budget; the last error is returned unchanged.
 - Empty successful upstream body: returned as 502.
 - Invalid streaming content type: returned as 502.
 - Affinity persistence failure: logged without failing the current upstream response.
