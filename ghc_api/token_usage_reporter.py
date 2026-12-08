@@ -206,10 +206,17 @@ def _resolve_usage_files() -> list[tuple[str, Path]]:
     if files:
         return files
 
-    local_file = Path(get_config_dir()) / "token_usage.jl"
-    if local_file.exists() and local_file.is_file():
-        return [(_local_machine_name(), local_file)]
-    return []
+    machine = _local_machine_name()
+    candidates = [Path(get_config_dir()) / "token_usage.jl"]
+    # Prior Windows releases wrote to ~/.ghc-api/token_usage.jl even when
+    # config_dir defaulted to %APPDATA%/ghc-api. Keep reading that legacy file
+    # unless GHC_API_CONFIG_DIR explicitly isolates the data directory.
+    if not os.environ.get("GHC_API_CONFIG_DIR"):
+        legacy_file = Path.home() / ".ghc-api" / "token_usage.jl"
+        if legacy_file.resolve() != candidates[0].resolve():
+            candidates.insert(0, legacy_file)
+
+    return [(machine, path) for path in candidates if path.exists() and path.is_file()]
 
 
 def _range_cutoff_ts(range_key: str) -> int | None:
@@ -282,7 +289,7 @@ def get_token_usage_overview(range_key: str = "all", user_filter: str | None = N
     usage_files = _resolve_usage_files()
     cutoff = _range_cutoff_ts(range_key)
     now_ts = int(time.time())
-    machines = sorted([machine for machine, _ in usage_files], key=str.lower)
+    machines = sorted({machine for machine, _ in usage_files}, key=str.lower)
 
     # (machine, model_id) -> aggregated stats (kept for back-compat of "rows")
     aggregate: Dict[tuple[str, str], Dict[str, int]] = {}

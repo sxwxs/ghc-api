@@ -487,6 +487,18 @@ class ResponsesToChatStreamTranslator:
                 error_payload = {"message": "Responses API stream failed"}
             return out, error_payload
 
+        elif event_type == "error":
+            self.failed = True
+            self.response_data = event
+            nested = event.get("error")
+            if isinstance(nested, dict) and nested:
+                error_payload = nested
+            else:
+                error_payload = {k: v for k, v in event.items() if k != "type"} or {
+                    "message": "Responses API stream error"
+                }
+            return out, error_payload
+
         return out, None
 
     def final_response_body(self, error_occurred: bool) -> Dict[str, Any]:
