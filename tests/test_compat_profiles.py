@@ -4,7 +4,7 @@ from pathlib import Path
 
 from flask import Flask, request
 
-from ghc_api.compat_profiles import (
+from ghc_api.llm.paths.messages_via_responses.compat_audit import (
     KNOWN_ANTHROPIC_BETAS,
     audit_anthropic_request,
     audit_responses_event,

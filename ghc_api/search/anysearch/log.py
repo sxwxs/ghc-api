@@ -1,6 +1,6 @@
 """Daily AnySearch audit records. Callers must supply only sanitized responses."""
 
-from ...lib.audit_log import append_daily_jsonl
+from ..audit_log import append_daily_jsonl
 
 
 def record_search_to_file(entry: dict) -> None:

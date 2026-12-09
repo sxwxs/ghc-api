@@ -7,10 +7,10 @@ from unittest import mock
 import requests
 
 from ghc_api.app import create_app
-from ghc_api.cache import cache
-from ghc_api.counters import counters
+from ghc_api.storage.cache import cache
+from ghc_api.analytics.counters import counters
 from ghc_api.state import State, state
-from ghc_api.utils import (
+from ghc_api.llm.common.responses_recovery import (
     is_encrypted_content_parse_error,
     remove_encrypted_content_items,
 )
@@ -269,14 +269,14 @@ class EncryptedContentTestCase(unittest.TestCase):
     def _patched_upstream(upstream_responses):
         """Patch the upstream call stack (3.8-compatible, no parenthesized `with`)."""
         stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch("ghc_api.lib.upstream.ensure_copilot_token"))
+        stack.enter_context(mock.patch("ghc_api.copilot.upstream.ensure_copilot_token"))
         stack.enter_context(
-            mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={})
+            mock.patch("ghc_api.copilot.upstream.get_copilot_headers", return_value={})
         )
-        stack.enter_context(mock.patch("ghc_api.paths.responses_direct.log_error_request"))
+        stack.enter_context(mock.patch("ghc_api.llm.paths.responses_direct.handler.log_error_request"))
         post = stack.enter_context(
             mock.patch(
-                "ghc_api.lib.upstream.post", side_effect=upstream_responses
+                "ghc_api.copilot.upstream.post", side_effect=upstream_responses
             )
         )
         return stack, post
@@ -453,7 +453,7 @@ class EncryptedContentStreamRetryTest(EncryptedContentTestCase):
                 return result
 
             stack.enter_context(mock.patch(
-                "ghc_api.paths.responses_direct._start_responses_post", side_effect=delayed_headers,
+                "ghc_api.llm.paths.responses_direct.handler._start_responses_post", side_effect=delayed_headers,
             ))
         with stack:
             response = create_app().test_client().post(

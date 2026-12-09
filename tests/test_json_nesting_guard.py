@@ -12,11 +12,12 @@ import time
 import unittest
 from unittest import mock
 
-from ghc_api.lib import upstream as upstream_lib
+from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.app import create_app
 from ghc_api.json_guard import MAX_JSON_NESTING_DEPTH, exceeds_max_nesting
-from ghc_api.routes import anthropic as anthropic_module
-from ghc_api.routes import openai as openai_module
+from ghc_api.llm.routes import messages as anthropic_module
+from ghc_api.llm.routes import chat as chat_route
+from ghc_api.storage.cache import cache as request_cache
 from ghc_api.state import state
 
 
@@ -189,9 +190,9 @@ class DeepJsonRequestRejectionTests(unittest.TestCase):
         with mock.patch.object(
             upstream_lib, "ensure_copilot_token", create=True
         ), mock.patch.object(
-            openai_module, "translate_model_name", return_value="gpt-4o"
+            chat_route, "translate_model_name", return_value="gpt-4o"
         ), mock.patch.object(
-            openai_module.cache, "add_request"
+            request_cache, "add_request"
         ), mock.patch.object(
             upstream_lib, "get_copilot_headers", return_value={}
         ), mock.patch.object(

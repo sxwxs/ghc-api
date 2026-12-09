@@ -9,33 +9,83 @@ can be changed at runtime live in :data:`SETTINGS`. Derived from this table:
   :func:`apply_runtime_update`),
 - the settings table in ``docs/configuration.md`` (:func:`render_docs_section`).
 
-``upstream-proxies.yaml`` stays separate (see ``ghc_api/proxy/config.py``).
-"""
+``upstream-proxies.yaml`` stays separate (see ``ghc_api/proxy/config.py``)."""
 
 from __future__ import annotations
 
 import copy
 import math
+import os
+import platform
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import yaml
 
-from .anthropic_responses import WIRE_PROFILES
-from .config import (
-    DEFAULT_API_VERSION,
-    DEFAULT_CHAT_COMPLETIONS_MODEL_SUPPORT,
-    DEFAULT_COPILOT_VERSION,
-    DEFAULT_MODEL_MAPPINGS,
-    DEFAULT_VSCODE_VERSION,
-    chat_completions_model_support,
-    model_mappings,
-)
+
+def get_config_dir():
+    """Get the config directory path based on an override or the OS default."""
+    override = os.environ.get("GHC_API_CONFIG_DIR")
+    if override:
+        return os.path.abspath(os.path.expanduser(os.path.expandvars(override)))
+    if platform.system() == "Windows":
+        return os.path.expandvars("%APPDATA%/ghc-api")
+    return os.path.expanduser("~/.ghc-api")
+
+
+# Default values (can be overridden by config file)
+DEFAULT_COPILOT_VERSION = "0.26.7"
+DEFAULT_API_VERSION = "2025-04-01"
+DEFAULT_VSCODE_VERSION = "1.93.0"
+
+
+# Default model mappings (will be replaced if config file includes model_mappings)
+DEFAULT_MODEL_MAPPINGS = {
+    "exact": {
+        "opus": "claude-opus-4.8",
+        "sonnet": "claude-sonnet-5",
+        "haiku": "claude-haiku-4.5",
+        "claude-opus-4-8": "claude-opus-4.8",
+        "claude-opus-4-7": "claude-opus-4.7",
+        "claude-opus-4-6": "claude-opus-4.6",
+        "claude-opus-4-5": "claude-opus-4.5",
+        "claude-haiku-4-5": "claude-haiku-4.5",
+    },
+    "prefix": {
+        "claude-sonnet-4-": "claude-sonnet-4",
+        "claude-sonnet-5-": "claude-sonnet-5",
+        "claude-haiku-4.5-": "claude-haiku-4.5",
+        "claude-opus-4.5-": "claude-opus-4.5",
+        "claude-haiku-4-5-": "claude-haiku-4.5",
+        "claude-opus-4-5-": "claude-opus-4.5",
+        "claude-opus-4-6-": "claude-opus-4.6",
+        "claude-opus-4.6-": "claude-opus-4.6",
+        "claude-opus-4-7-": "claude-opus-4.7",
+        "claude-opus-4.7-": "claude-opus-4.7",
+        "claude-opus-4-8-": "claude-opus-4.8",
+        "claude-opus-4.8-": "claude-opus-4.8",
+    },
+}
+
+
+# Models that should be advertised as supporting the OpenAI-compatible
+# /v1/chat/completions endpoint even when Copilot's model metadata omits it.
+# Applied only to text-compatible entries, never known non-chat model types.
+DEFAULT_CHAT_COMPLETIONS_MODEL_SUPPORT = {
+    "exact": [],
+    "prefix": [
+        "gpt-",
+        "mai-code-",
+    ],
+}
+
+
 DEFAULT_RETENTION_DAYS = 7
 LEGACY_SAVE_KEY = "save_request_to_file"
 
 
 ALLOWED_ACCOUNT_TYPES = ("individual", "business", "enterprise")
+
 
 # Group order and titles for the generated config.yaml and docs/configuration.md.
 GROUPS: Tuple[Tuple[str, str], ...] = (
@@ -50,8 +100,6 @@ GROUPS: Tuple[Tuple[str, str], ...] = (
     ("search", "Search"),
 )
 
-
-# ------------------------------------------------------------------ validators
 
 def _v_str(value: Any, name: str, *, allow_none: bool = False, allow_empty: bool = True) -> str:
     if value is None and allow_none:
@@ -124,6 +172,8 @@ def _v_str_mapping(value: Any, name: str) -> Dict[str, str]:
 
 
 def _v_wire_profile(value: Any, name: str) -> str:
+    from .llm.paths.messages_via_responses.request_bridge import WIRE_PROFILES
+
     profile = _v_str(value, name, allow_empty=False)
     if profile not in WIRE_PROFILES:
         choices = ", ".join(sorted(WIRE_PROFILES))
@@ -161,7 +211,7 @@ def _v_endpoint_support(value: Any, name: str) -> Dict[str, List[str]]:
 
 
 def _v_copilot_mcp_hosts(value: Any, name: str) -> List[str]:
-    from .routes.copilot_search import _authority
+    from .search.copilot_mcp import _authority
 
     if not isinstance(value, list) or any(_authority(item) is None for item in value):
         raise ValueError(f"{name} must be a list of valid, explicit hosts")
@@ -169,7 +219,7 @@ def _v_copilot_mcp_hosts(value: Any, name: str) -> List[str]:
 
 
 def _v_copilot_mcp_origins(value: Any, name: str) -> List[str]:
-    from .routes.copilot_search import _origin
+    from .search.copilot_mcp import _origin
 
     if not isinstance(value, list) or any(_origin(item) is None for item in value):
         raise ValueError(f"{name} must be a list of valid, explicit origins")
@@ -177,7 +227,7 @@ def _v_copilot_mcp_origins(value: Any, name: str) -> List[str]:
 
 
 def _v_retention_days(value: Any, name: str) -> int:
-    from .request_log import validate_retention_days
+    from .storage.request_log import validate_retention_days
 
     return validate_retention_days(value)
 
@@ -190,8 +240,6 @@ def _v_anysearch_base_url(value: Any, name: str) -> str:
     anysearch.endpoint_for(probe)
     return base
 
-
-# ------------------------------------------------------------------ spec table
 
 @dataclass(frozen=True)
 class Setting:
@@ -219,6 +267,7 @@ DEFAULT_ANTHROPIC_RESPONSES_MODEL_PROFILES: Dict[str, str] = {
     "gpt-5.6-sol": "copilot_responses_lite",
     "grok-*": "copilot_public_responses",
 }
+
 
 DEFAULT_COPILOT_MCP_ALLOWED_HOSTS: List[str] = ["localhost", "127.0.0.1", "[::1]"]
 
@@ -552,9 +601,15 @@ SETTINGS: Tuple[Setting, ...] = (
     ),
 )
 
+
 SETTINGS_BY_KEY: Dict[str, Setting] = {s.key: s for s in SETTINGS}
+
+
 RUNTIME_MUTABLE_KEYS = frozenset(s.key for s in SETTINGS if s.runtime_mutable)
+
+
 RUNTIME_VISIBLE_SETTINGS = tuple(s for s in SETTINGS if s.runtime_visible)
+
 
 # Deprecated keys handled explicitly during load (never flagged as unknown).
 # Entries are (key_or_prefix, description) for docs generation.
@@ -580,6 +635,7 @@ DEPRECATED_DOCS: Tuple[Tuple[str, str], ...] = (
     ),
 )
 
+
 _HANDLED_LEGACY_KEYS = frozenset({
     LEGACY_SAVE_KEY,
     "cache_max_request_size",
@@ -588,8 +644,6 @@ _HANDLED_LEGACY_KEYS = frozenset({
     "anthropic_responses_compat_mode",
 })
 
-
-# ------------------------------------------------------------------ state init
 
 def init_state_defaults(target: Any) -> None:
     """Populate default setting attributes on a fresh :class:`State`."""
@@ -600,8 +654,6 @@ def init_state_defaults(target: Any) -> None:
     # Legacy Web Search-only URL override, still read by webiq.endpoint_for().
     target.webiq_endpoint = ""
 
-
-# ------------------------------------------------------------------ loading
 
 @dataclass
 class LoadedConfig:
@@ -681,7 +733,7 @@ def load_into_state(
     """
     from .search.anysearch import client as anysearch
     from .search.webiq import client as webiq
-    from .request_log import resolve_retention_days
+    from .storage.request_log import resolve_retention_days
 
     if not isinstance(config, Mapping):
         raise ValueError("Configuration root must be a YAML mapping")
@@ -816,6 +868,8 @@ def load_into_state(
     for attr, value in staged.items():
         setattr(target, attr, value)
 
+    from .copilot.models import chat_completions_model_support, model_mappings
+
     m_target = model_mappings if mappings_target is None else mappings_target
     m_target.load_from_config({"model_mappings": validated_mappings})
     s_target = chat_completions_model_support if endpoint_support_target is None else endpoint_support_target
@@ -825,10 +879,10 @@ def load_into_state(
     return LoadedConfig(host=host, port=port, debug=debug, warnings=all_warnings)
 
 
-# ------------------------------------------------------------------ runtime API
-
 def runtime_config_snapshot(target: Any) -> Dict[str, Any]:
     """Build the JSON payload for ``GET /api/runtime-config``."""
+    from .copilot.models import chat_completions_model_support, model_mappings
+
     out: Dict[str, Any] = {}
     for spec in RUNTIME_VISIBLE_SETTINGS:
         if spec.key == "model_mappings":
@@ -848,6 +902,8 @@ def runtime_config_snapshot(target: Any) -> Dict[str, Any]:
 
 def apply_runtime_update(payload: Mapping[str, Any], target: Any) -> None:
     """Validate and apply a ``POST /api/runtime-config`` payload atomically."""
+    from .copilot.models import chat_completions_model_support, model_mappings
+
     unknown = sorted(set(payload.keys()) - RUNTIME_MUTABLE_KEYS)
     if unknown:
         raise ValueError(f"Unknown config key(s): {', '.join(unknown)}")
@@ -875,12 +931,10 @@ def apply_runtime_update(payload: Mapping[str, Any], target: Any) -> None:
         chat_completions_model_support.exact_model_names = new_support["exact"]
         chat_completions_model_support.prefix_model_names = new_support["prefix"]
         if getattr(target, "models", None):
-            from .lib.models import apply_configured_chat_completions_support
+            from .copilot.models import apply_configured_chat_completions_support
 
             apply_configured_chat_completions_support(target.models)
 
-
-# ------------------------------------------------------------------ rendering
 
 def _strip_rst_backticks(text: str) -> str:
     return text.replace("``", "")
@@ -962,6 +1016,8 @@ def _doc_default(spec: Setting) -> str:
 
 
 DOCS_BEGIN = "<!-- BEGIN GENERATED SETTINGS -->"
+
+
 DOCS_END = "<!-- END GENERATED SETTINGS -->"
 
 
@@ -993,3 +1049,34 @@ def render_docs_section() -> str:
     lines.append("")
     lines.append(DOCS_END)
     return "\n".join(lines)
+
+
+def generate_config_file():
+    """Write the commented default config.yaml unless one exists; return its path.
+
+    Only writes the file. Opening it for editing is the CLI's job
+    (``open_config_in_editor``), so callers such as tests never launch an editor.
+    """
+    config_dir = get_config_dir()
+    os.makedirs(config_dir, exist_ok=True)
+
+    config_path = os.path.join(config_dir, "config.yaml")
+
+    if os.path.exists(config_path):
+        print(f"Configuration file already exists at: {config_path}")
+    else:
+        with open(config_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(render_default_config())
+
+    print(f"Configuration file generated at: {config_path}")
+    return config_path
+
+
+def open_config_in_editor(config_path):
+    """On Windows, open the config in Notepad and wait until it is closed, so
+    edits made on first run are picked up by the startup that follows."""
+    if platform.system() == "Windows":
+        try:
+            os.system(f"notepad {config_path}")
+        except Exception:
+            pass

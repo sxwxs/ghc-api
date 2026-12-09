@@ -3,8 +3,8 @@ import json
 import time
 import unittest
 
-from ghc_api.anthropic_responses import (
-    MAX_JSON_NESTING_DEPTH,
+from ghc_api.json_guard import MAX_JSON_NESTING_DEPTH
+from ghc_api.llm.paths.messages_via_responses.request_bridge import (
     AnthropicResponsesConversionError,
     IdentifierCodec,
     StrictJSONError,

@@ -1,11 +1,12 @@
-"""
-Global application state management
-"""
+"""Global application state management"""
 
+import os
 import threading
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
-from .config import GITHUB_TOKEN
+
+# Environment variables
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 
 
 class State:

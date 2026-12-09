@@ -1,6 +1,6 @@
 # 模块边界重构 — 计划
 
-状态:本轮(步骤 0–5)已实施完成。
+状态:第一轮(步骤 0–5,PR #107)和第二轮(按领域重排目录,见文末)均已实施。
 
 ## 目标
 
@@ -144,3 +144,29 @@ ghc_api/
 ## 范围
 
 本轮只做 LLM 路径、搜索代理、配置和文档。dashboard、agent、billing、acp 下一轮。
+
+## 第二轮:按领域重排目录
+
+第一轮之后 `ghc_api/` 根目录仍有 33 个模块,同一条路径的代码散在 `routes/`、`paths/`、
+`bridges/`、`sse/` 和根目录。第二轮只调整位置和命名,行为不变:
+
+```
+ghc_api/        main.py cli.py app.py settings.py state.py json_guard.py
+  copilot/      upstream.py token_manager.py models.py chat_conventions.py
+  llm/routes/   每个端点一个模块:messages chat responses models embeddings decisions images
+  llm/paths/    每条路径一个包:handler.py + bridge.py / stream.py / 路径专属文件
+  llm/common/   多条路径共用:handler sse keepalive image_trim reasoning_carrier
+                responses_payload responses_recovery messages_recovery
+  proxy/ search/ storage/ analytics/ auth/ agent/ web/
+```
+
+- 每个包最多 8 个模块,由 `tests/test_architecture_boundaries.py` 检查。
+- 删除兼容壳(`api_helpers`、`translator`、`streaming`、`gemini_responses_bridge`)、
+  `utils.py`、`config.py` 和 `routes/`、`lib/`、`sse/`、`bridges/`、`paths/`、`acp/` 这些杂物目录。
+- `upstream.py` 放在 `copilot/` 下而不是叫 `client.py`:全项目 `upstream.post(...)` 的写法和测试接缝名字不变。
+- `json_guard.py` 留在根目录:它保护所有端点,Messages→Responses 路径也用它,放进子包会造成反向依赖。
+- 测试改用 `tests/support.py` 的 `isolated_request_cache()` 隔离请求缓存,
+  因而删掉了只为测试存在的 `cache_target()` / `cache_obj`。
+- 顺带修复:#107 丢了 `routes/anthropic.py` 的 `import json`,
+  使带 tools 的 `/v1/messages/count_tokens` 一律返回 `{"input_tokens": 1}`。
+

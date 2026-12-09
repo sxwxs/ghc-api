@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 import requests
 
-from ..counters import counters
+from ..analytics.counters import counters
 from .affinity import ProxyAffinityStore, affinity_key
 from .auth import ProxyAuthError, ProxyAuthProvider
 from .config import (

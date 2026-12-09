@@ -36,7 +36,7 @@ ghc-api accepts the first of:
 2. `x-api-key: <token>`: Anthropic SDK (`ANTHROPIC_API_KEY`).
 3. `?api_key=<token>` in the query string.
 
-See [Connect a client](../README.md#connect-a-client) for client settings.
+See [Connect a client](clients.md) for client settings.
 
 ### Per-user views
 

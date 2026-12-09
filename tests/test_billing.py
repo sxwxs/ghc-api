@@ -6,8 +6,8 @@ from unittest import mock
 
 import pytest
 
-from ghc_api import billing
-from ghc_api.cache import RequestCache
+from ghc_api.analytics import billing
+from ghc_api.storage.cache import RequestCache
 
 
 @pytest.fixture()
@@ -206,7 +206,7 @@ VALID_LITELLM = {"auto-model": {"mode": "chat", "input_cost_per_token": 1e-6, "o
 class TestCatalogRefresh:
     def test_fetch_lock_released_after_success_and_failure(self, catalog):
         responses = [_litellm_response(VALID_LITELLM), OSError("offline"), _litellm_response(VALID_LITELLM)]
-        with mock.patch("ghc_api.billing.requests.get", side_effect=responses) as get:
+        with mock.patch("ghc_api.analytics.billing.requests.get", side_effect=responses) as get:
             assert catalog.refresh(force=True)["ok"] is True
             assert catalog.refresh(force=True)["ok"] is False
             assert catalog.refresh(force=True)["ok"] is True
@@ -214,11 +214,11 @@ class TestCatalogRefresh:
         assert get.call_count == 3
 
     def test_empty_catalog_keeps_previous_prices(self, catalog):
-        with mock.patch("ghc_api.billing.requests.get", return_value=_litellm_response(VALID_LITELLM)):
+        with mock.patch("ghc_api.analytics.billing.requests.get", return_value=_litellm_response(VALID_LITELLM)):
             assert catalog.refresh(force=True)["ok"] is True
         fetched_at = catalog.catalog_status()["fetched_at"]
 
-        with mock.patch("ghc_api.billing.requests.get", return_value=_litellm_response({"x": {"mode": "image"}})):
+        with mock.patch("ghc_api.analytics.billing.requests.get", return_value=_litellm_response({"x": {"mode": "image"}})):
             result = catalog.refresh(force=True)
 
         assert result["ok"] is False
@@ -311,7 +311,7 @@ class TestBillingOverview:
             },
         ])
         monkeypatch.setattr(
-            "ghc_api.token_usage_reporter._resolve_usage_files",
+            "ghc_api.analytics.token_usage._resolve_usage_files",
             lambda: [("test-machine", usage_file)],
         )
         return usage_file
@@ -374,7 +374,7 @@ class TestBillingOverview:
             },
         ])
         monkeypatch.setattr(
-            "ghc_api.token_usage_reporter._resolve_usage_files",
+            "ghc_api.analytics.token_usage._resolve_usage_files",
             lambda: [("m", usage_file)],
         )
         overview = billing.get_billing_overview("all", refresh_catalog=False)
@@ -397,7 +397,7 @@ class TestBillingOverview:
             for user in ("alice", "bob")
         ])
         monkeypatch.setattr(
-            "ghc_api.token_usage_reporter._resolve_usage_files",
+            "ghc_api.analytics.token_usage._resolve_usage_files",
             lambda: [("m", usage_file)],
         )
         overview = billing.get_billing_overview("all", refresh_catalog=False)
@@ -416,7 +416,7 @@ class TestBillingOverview:
             ]},
         ])
         monkeypatch.setattr(
-            "ghc_api.token_usage_reporter._resolve_usage_files",
+            "ghc_api.analytics.token_usage._resolve_usage_files",
             lambda: [("m", usage_file)],
         )
         catalog.set_override("gpt-x", {"input_per_1m": 1.0, "output_per_1m": 10.0, "cache_read_per_1m": 0.1})
@@ -454,7 +454,7 @@ class TestCacheProviderStats:
 
 class TestLegacyTokenUsageCompatibility:
     def test_reads_legacy_home_file_alongside_config_dir_when_env_unset(self, tmp_path, monkeypatch):
-        from ghc_api import token_usage_reporter as tur
+        from ghc_api.analytics import token_usage as tur
 
         legacy_home = tmp_path / "home"
         appdata_dir = tmp_path / "appdata"
@@ -482,7 +482,7 @@ class TestLegacyTokenUsageCompatibility:
         assert overview["totals"]["request_count"] == 3
 
     def test_respects_explicit_config_dir_env_without_reading_legacy_home(self, tmp_path, monkeypatch):
-        from ghc_api import token_usage_reporter as tur
+        from ghc_api.analytics import token_usage as tur
 
         legacy_home = tmp_path / "home"
         isolated_dir = tmp_path / "isolated"

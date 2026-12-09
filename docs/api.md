@@ -27,7 +27,7 @@ the dashboard and admin routes do not check tokens.
 | GET | `/v1/models/full/` | The full upstream model catalog. |
 | POST | `/v1/models/full/refresh` | Fetch the catalog from Copilot again and return it. |
 
-Unknown metadata is `null`. See [Model metadata](model-metadata.md) for the
+Unknown metadata is `null`. See [Model metadata](features/model-metadata.md) for the
 schema.
 
 ## Search

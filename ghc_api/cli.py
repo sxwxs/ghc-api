@@ -3,7 +3,8 @@
 Command-line interface for ghc-api
 """
 
-from ghc_api import main
+from . import main
+
 
 if __name__ == "__main__":
     main()

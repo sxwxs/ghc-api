@@ -1,6 +1,6 @@
 import unittest
 
-from ghc_api.auth import redact_auth_headers
+from ghc_api.auth.request_info import redact_auth_headers
 
 
 class AuthHeaderRedactionTests(unittest.TestCase):

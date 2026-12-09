@@ -1,11 +1,11 @@
 import json
 import unittest
 
-from ghc_api.sse.anthropic_responses import (
+from ghc_api.llm.paths.messages_via_responses.stream_bridge import (
     ResponsesAnthropicEventTranslator,
     StopSequenceScanner,
 )
-from ghc_api.reasoning_carrier import parse_reasoning_carrier
+from ghc_api.llm.common.reasoning_carrier import parse_reasoning_carrier
 
 
 def event_types(events):

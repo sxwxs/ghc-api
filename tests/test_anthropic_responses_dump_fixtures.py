@@ -4,9 +4,9 @@ import sys
 import unittest
 from pathlib import Path
 
-from ghc_api.anthropic_responses import convert_anthropic_to_responses
-from ghc_api.compat_profiles import audit_responses_event
-from ghc_api.sse.anthropic_responses import ResponsesAnthropicEventTranslator
+from ghc_api.llm.paths.messages_via_responses.request_bridge import convert_anthropic_to_responses
+from ghc_api.llm.paths.messages_via_responses.compat_audit import audit_responses_event
+from ghc_api.llm.paths.messages_via_responses.stream_bridge import ResponsesAnthropicEventTranslator
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

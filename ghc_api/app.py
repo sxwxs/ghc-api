@@ -4,23 +4,28 @@ Flask application factory and initialization
 
 from flask import Flask, Request, g, jsonify, request
 
-from .auth import ANONYMOUS_USER_ID, require_auth
+from .agent.routes import agent_bp
+from .auth.registry import ANONYMOUS_USER_ID, require_auth
+from .auth.routes import auth_bp
 from .json_guard import MAX_JSON_NESTING_DEPTH, exceeds_max_nesting
-from .routes.agent import agent_bp
-from .routes.anthropic import anthropic_bp
-from .routes.auth import auth_bp
-from .routes.dashboard import dashboard_bp
-from .routes.openai import openai_bp
-from .routes.images import images_bp, MAX_IMAGE_REQUEST_BYTES, check_image_upload_limit
-from .routes.proxy import proxy_bp
-from .search.webiq.routes import webiq_bp
+from .llm.routes.chat import chat_bp
+from .llm.routes.decisions import decisions_bp
+from .llm.routes.embeddings import embeddings_bp
+from .llm.routes.images import MAX_IMAGE_REQUEST_BYTES, check_image_upload_limit, images_bp
+from .llm.routes.messages import messages_bp
+from .llm.routes.models import models_bp
+from .llm.routes.responses import responses_bp
+from .proxy.routes import proxy_bp
 from .search.anysearch.routes import anysearch_bp
-from .routes.copilot_search import (
-    copilot_search_bp, MCP_PATH as COPILOT_MCP_PATH,
+from .search.copilot_mcp import (
     MAX_BODY_BYTES as COPILOT_MCP_MAX_BODY_BYTES,
+    MCP_PATH as COPILOT_MCP_PATH,
     check_copilot_mcp_upload_limit,
+    copilot_search_bp,
 )
+from .search.webiq.routes import webiq_bp
 from .state import state
+from .web.routes import dashboard_bp
 
 
 # Paths that require an approved user token when state.enable_auth is True.
@@ -83,7 +88,7 @@ class _APIRequest(Request):
 
 def create_app() -> Flask:
     """Create and configure the Flask application"""
-    app = Flask(__name__)
+    app = Flask(__name__, template_folder="web/templates", static_folder="web/static")
     app.request_class = _APIRequest
 
     @app.before_request
@@ -95,7 +100,7 @@ def create_app() -> Flask:
             return None
 
         if request.path not in PROTECTED_PATHS and request.endpoint not in {
-            "openai.retrieve_model", "openai.list_models_full",
+            "models.retrieve_model", "models.list_models_full",
         }:
             g.user_id = ANONYMOUS_USER_ID
             return None
@@ -144,7 +149,7 @@ def create_app() -> Flask:
             "JSON nesting is too deep: exceeds the maximum of "
             f"{MAX_JSON_NESTING_DEPTH} levels"
         )
-        if request.blueprint == "anthropic" or (
+        if request.blueprint == "messages" or (
             request.blueprint == "configured_proxy" and request.path.endswith("/v1/messages")
         ):
             return jsonify({
@@ -161,10 +166,14 @@ def create_app() -> Flask:
 
     # Register blueprints
     app.register_blueprint(dashboard_bp)
-    app.register_blueprint(openai_bp)
+    app.register_blueprint(messages_bp)
+    app.register_blueprint(chat_bp)
+    app.register_blueprint(responses_bp)
+    app.register_blueprint(models_bp)
+    app.register_blueprint(embeddings_bp)
+    app.register_blueprint(decisions_bp)
     app.register_blueprint(images_bp)
     app.register_blueprint(proxy_bp)
-    app.register_blueprint(anthropic_bp)
     app.register_blueprint(agent_bp)
     app.register_blueprint(auth_bp)
     app.register_blueprint(webiq_bp)
@@ -185,11 +194,11 @@ def create_app() -> Flask:
 
 def initialize_app() -> None:
     """Initialize the application (token, models, etc.)"""
-    from .lib.models import fetch_models
-    from .lib.upstream import refresh_copilot_token
+    from .copilot.models import fetch_models
+    from .copilot.upstream import refresh_copilot_token
     from .state import state
-    from .token_usage_reporter import start_token_usage_reporter
-    from .token_manager import get_github_token
+    from .analytics.token_usage import start_token_usage_reporter
+    from .copilot.token_manager import get_github_token
     from .proxy.quota import quota_manager
 
     # Synchronous first fetch, then the background refresh loop. create_app()

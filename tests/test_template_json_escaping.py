@@ -14,9 +14,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # template -> highlighter function name
 HIGHLIGHTERS = {
-    "ghc_api/templates/dashboard.html": "syntaxHighlight",
-    "ghc_api/templates/chat.html": "syntaxHighlightJson",
-    "ghc_api/templates/requests.html": "syntaxHighlight",
+    "ghc_api/web/templates/dashboard.html": "syntaxHighlight",
+    "ghc_api/web/templates/chat.html": "syntaxHighlightJson",
+    "ghc_api/web/templates/requests.html": "syntaxHighlight",
 }
 
 

@@ -4,8 +4,8 @@ import unittest
 from flask import Flask
 from unittest import mock
 
-from ghc_api.cache import RequestCache
-from ghc_api.routes import dashboard as dashboard_routes
+from ghc_api.storage.cache import RequestCache
+from ghc_api.web import routes as dashboard_routes
 
 
 class RequestCacheTimestampTests(unittest.TestCase):
@@ -195,7 +195,7 @@ class FullFidelityRecordTests(unittest.TestCase):
     def test_failed_write_keeps_metadata_without_locator(self) -> None:
         cache = RequestCache()
         cache.start_request("req", {"model": "gpt-5", "request_body": {"a": 1}})
-        with mock.patch("ghc_api.request_log.append_jsonl_line", side_effect=OSError("disk full")):
+        with mock.patch("ghc_api.storage.request_log.append_jsonl_line", side_effect=OSError("disk full")):
             cache.complete_request("req", {"response_body": {}})
         entry = cache.get_request("req")
         self.assertIsNone(entry["log"])

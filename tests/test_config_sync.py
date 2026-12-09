@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ghc_api.config_sync import (
+from ghc_api.agent.config_sync import (
     ConfigEntry,
     _files_different,
     _hash_bytes_for_entry,
@@ -69,7 +69,7 @@ class ConfigSyncCodexTests(unittest.TestCase):
             left: b"model = \"gpt-5\"\n[projects.\"C:\\\\src\\\\a\"]\ntrust_level = \"trusted\"\n",
             right: b"model = \"gpt-5\"\n[projects.\"C:\\\\src\\\\b\"]\ntrust_level = \"untrusted\"\n",
         }
-        with mock.patch("ghc_api.config_sync._read_bytes", side_effect=lambda p: file_map.get(p)):
+        with mock.patch("ghc_api.agent.config_sync._read_bytes", side_effect=lambda p: file_map.get(p)):
             self.assertFalse(_files_different(self.codex_entry, left, right))
 
     def test_files_different_for_codex_detects_header_diff(self) -> None:
@@ -79,7 +79,7 @@ class ConfigSyncCodexTests(unittest.TestCase):
             left: b"model = \"gpt-5\"\n[projects.\"C:\\\\src\\\\a\"]\n",
             right: b"model = \"gpt-4.1\"\n[projects.\"C:\\\\src\\\\a\"]\n",
         }
-        with mock.patch("ghc_api.config_sync._read_bytes", side_effect=lambda p: file_map.get(p)):
+        with mock.patch("ghc_api.agent.config_sync._read_bytes", side_effect=lambda p: file_map.get(p)):
             self.assertTrue(_files_different(self.codex_entry, left, right))
 
     def test_restore_codex_config_preserving_projects(self) -> None:
@@ -96,7 +96,7 @@ class ConfigSyncCodexTests(unittest.TestCase):
             b"trust_level = \"untrusted\"\n"
         )
 
-        with mock.patch("ghc_api.config_sync._read_bytes", side_effect=lambda p: file_map.get(p)):
+        with mock.patch("ghc_api.agent.config_sync._read_bytes", side_effect=lambda p: file_map.get(p)):
             with mock.patch.object(Path, "write_bytes", autospec=True) as write_mock:
                 _restore_codex_config_preserving_projects(source, target)
                 write_mock.assert_called_once_with(target, expected)

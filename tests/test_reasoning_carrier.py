@@ -1,11 +1,11 @@
 import unittest
 
-from ghc_api.anthropic_responses import (
+from ghc_api.llm.paths.messages_via_responses.request_bridge import (
     AnthropicResponsesConversionError,
     convert_anthropic_to_responses,
     convert_responses_to_anthropic,
 )
-from ghc_api.reasoning_carrier import (
+from ghc_api.llm.common.reasoning_carrier import (
     MAX_REASONING_CARRIER_CHARS,
     REASONING_CARRIER_PREFIX,
     build_reasoning_carrier,

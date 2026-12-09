@@ -10,13 +10,13 @@ import json
 import unittest
 from unittest import mock
 
-from ghc_api.cache import RequestCache
-from ghc_api.sse import (
+from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.paths.messages_direct.stream import (
     AnthropicDirectStreamHandler,
     AnthropicDirectStreamHandlerWithRecovery,
 )
-from ghc_api.sse import anthropic_direct as anthropic_direct_module
-from ghc_api.sse import base as base_module
+from ghc_api.llm.paths.messages_direct import stream as anthropic_direct_module
+from ghc_api.llm.common import sse as base_module
 
 
 class _FakeResponse:

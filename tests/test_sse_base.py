@@ -13,13 +13,11 @@ from unittest import mock
 
 import requests
 
-from ghc_api.cache import RequestCache
-from ghc_api.sse import (
-    AnthropicDirectStreamHandler,
-    OpenAIResponsesStreamHandler,
-    RetryingResponsesResponse,
-)
-from ghc_api.sse import base as base_module
+from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.paths.messages_direct.stream import AnthropicDirectStreamHandler
+from ghc_api.llm.paths.responses_direct.stream import OpenAIResponsesStreamHandler
+from ghc_api.llm.common.responses_recovery import RetryingResponsesResponse
+from ghc_api.llm.common import sse as base_module
 
 
 class _FakeResponse:

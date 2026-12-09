@@ -6,9 +6,9 @@ from unittest import mock
 
 import pytest
 
-from ghc_api.cache import RequestCache
-from ghc_api.sse import OpenAIResponsesStreamHandler
-from ghc_api.sse import base as base_module
+from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.paths.responses_direct.stream import OpenAIResponsesStreamHandler
+from ghc_api.llm.common import sse as base_module
 
 
 class FakeResponse:

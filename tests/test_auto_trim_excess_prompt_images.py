@@ -5,16 +5,16 @@ from unittest import mock
 
 import pytest
 
-from ghc_api.lib import upstream as upstream_lib
-from ghc_api.api_helpers import get_model_max_prompt_images
+from support import request_cache_modules
+from ghc_api.copilot import upstream as upstream_lib
+from ghc_api.copilot.models import get_model_max_prompt_images
 from ghc_api.app import create_app
-from ghc_api.cache import RequestCache
-from ghc_api.counters import counters
+from ghc_api.storage.cache import RequestCache
+from ghc_api.analytics.counters import counters
 from ghc_api.main import load_config
-from ghc_api.routes import anthropic as anthropic_route
-from ghc_api.routes import openai as openai_route
+from ghc_api.llm.routes import messages as anthropic_route
 from ghc_api.state import state
-from ghc_api.utils import (
+from ghc_api.llm.common.image_trim import (
     trim_excess_anthropic_images,
     trim_excess_chat_images,
     trim_excess_responses_images,
@@ -173,7 +173,8 @@ def test_get_model_max_prompt_images_reads_model_metadata(monkeypatch):
 
 def test_chat_completions_route_respects_auto_trim_flag(monkeypatch):
     cache = RequestCache()
-    monkeypatch.setattr(openai_route, "cache", cache)
+    for module in request_cache_modules():
+        monkeypatch.setattr(module, "cache", cache)
     monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: None)
     monkeypatch.setattr(upstream_lib, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
     monkeypatch.setattr(upstream_lib, "get_copilot_base_url", lambda: "https://copilot.invalid")
@@ -229,7 +230,8 @@ def test_chat_completions_route_respects_auto_trim_flag(monkeypatch):
 
 def test_responses_route_trims_excess_images_when_enabled(monkeypatch):
     cache = RequestCache()
-    monkeypatch.setattr(openai_route, "cache", cache)
+    for module in request_cache_modules():
+        monkeypatch.setattr(module, "cache", cache)
     monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: None)
     monkeypatch.setattr(upstream_lib, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
     monkeypatch.setattr(upstream_lib, "get_copilot_base_url", lambda: "https://copilot.invalid")
@@ -268,7 +270,8 @@ def test_responses_route_trims_excess_images_when_enabled(monkeypatch):
 
 def test_anthropic_messages_route_trims_excess_images_when_enabled(monkeypatch):
     cache = RequestCache()
-    monkeypatch.setattr(anthropic_route, "cache", cache)
+    for module in request_cache_modules():
+        monkeypatch.setattr(module, "cache", cache)
     monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: None)
     monkeypatch.setattr(upstream_lib, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
     monkeypatch.setattr(upstream_lib, "get_copilot_base_url", lambda: "https://copilot.invalid")

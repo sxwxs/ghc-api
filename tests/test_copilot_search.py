@@ -10,8 +10,8 @@ import yaml
 from werkzeug.test import EnvironBuilder
 
 from ghc_api.app import PROTECTED_PATHS, create_app
-from ghc_api.generate_config import generate_config_file
-from ghc_api.routes.copilot_search import MCP_PATH, apply_copilot_mcp_config
+from ghc_api.settings import generate_config_file
+from ghc_api.search.copilot_mcp import MCP_PATH, apply_copilot_mcp_config
 from ghc_api.state import state
 
 
@@ -37,7 +37,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
         (state.github_token, state.account_type, state.copilot_api_base_url, state.enable_auth,
          state.copilot_mcp_allowed_hosts, state.copilot_mcp_allowed_origins) = self.saved
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_mcp_transport_preserves_session_and_results_without_client_credentials(self, send):
         original = b'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"Node releases"}}}'
         body = b'data: {"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"source"}]}}\n\n'
@@ -68,7 +68,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
         self.assertFalse(kwargs["allow_redirects"])
         remote.close.assert_called_once()
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_notification_and_close_are_forwarded(self, send):
         for method, status in (("POST", 202), ("DELETE", 204)):
             send.return_value = upstream(status=status, body=b"", headers={"content-type": "application/json"})
@@ -77,7 +77,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
             response.get_data()
             self.assertEqual(send.call_args.kwargs["headers"]["Mcp-Session-Id"], "s")
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_many_empty_session_closes_release_concurrency_slots(self, send):
         for _ in range(10):
             send.return_value = upstream(status=204, body=b"")
@@ -85,7 +85,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
             self.assertEqual(response.status_code, 204)
             send.return_value.close.assert_called_once()
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_many_head_requests_close_upstream_and_release_slots(self, send):
         for status in (200, 202, 204, 404) * 3:
             remote = send.return_value = upstream(status=status)
@@ -100,7 +100,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
         response.get_data()
         send.return_value.close.assert_called_once()
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_disconnect_before_stream_iteration_releases_slots(self, send):
         app = create_app()
         for _ in range(10):
@@ -120,7 +120,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
         response.get_data()
         send.return_value.close.assert_called_once()
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_default_hosts_allow_native_clients_and_block_rebinding(self, send):
         for host in ("localhost", "LOCALHOST:8313", "127.0.0.1:8313", "[::1]:8313"):
             send.return_value = upstream()
@@ -134,7 +134,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
             self.assertEqual(response.status_code, 403, host)
         send.assert_not_called()
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_browser_origins_require_an_explicit_independent_allowlist(self, send):
         response = self.client.post(MCP_PATH, json={}, headers={"Origin": "http://localhost"})
         self.assertEqual(response.status_code, 403)
@@ -157,7 +157,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         response.get_data()
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_configured_remote_host_is_exact_and_port_can_be_pinned(self, send):
         apply_copilot_mcp_config({"copilot_mcp_allowed_hosts": ["gateway.example:443"]}, state)
         for host in ("gateway.example", "gateway.example:8443", "gateway.example.evil:443", "localhost:8313"):
@@ -168,7 +168,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         response.get_data()
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_explicit_default_ports_are_preserved(self, send):
         for scheme, port in (("http", 80), ("https", 443)):
             state.copilot_mcp_allowed_hosts = [f"gateway.example:{port}"]
@@ -199,14 +199,14 @@ class CopilotSearchMcpTest(unittest.TestCase):
 
     def test_generated_config_has_safe_copilot_mcp_defaults(self):
         with tempfile.TemporaryDirectory() as directory:
-            with patch("ghc_api.generate_config.get_config_dir", return_value=directory):
+            with patch("ghc_api.settings.get_config_dir", return_value=directory):
                 generate_config_file()
             config = yaml.safe_load((Path(directory) / "config.yaml").read_text(encoding="utf-8"))
         self.assertEqual(config["copilot_mcp_allowed_hosts"], ["localhost", "127.0.0.1", "[::1]"])
         self.assertEqual(config["copilot_mcp_allowed_origins"], [])
         apply_copilot_mcp_config(config, state)
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_rejects_upstream_login_and_redirects_without_leaking_bodies(self, send):
         for upstream_status, expected in ((401, 503), (403, 503), (302, 502)):
             send.return_value = upstream(status=upstream_status, body=b"server-github-secret")
@@ -215,13 +215,13 @@ class CopilotSearchMcpTest(unittest.TestCase):
             self.assertNotIn(b"server-github-secret", response.data)
             send.return_value.close.assert_called_once()
 
-    @patch("ghc_api.routes.copilot_search.requests.request", side_effect=requests.Timeout("secret"))
+    @patch("ghc_api.search.copilot_mcp.requests.request", side_effect=requests.Timeout("secret"))
     def test_connection_errors_do_not_leak_details(self, send):
         response = self.client.post(MCP_PATH, json={})
         self.assertEqual(response.status_code, 502)
         self.assertNotIn(b"secret", response.data)
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_never_sends_login_to_untrusted_or_redirected_host(self, send):
         for url in ("http://api.githubcopilot.com", "https://api.githubcopilot.com.attacker.test",
                     "https://api.githubcopilot.com@attacker.test", "https://api.githubcopilot.com/path"):
@@ -229,7 +229,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
             self.assertEqual(self.client.post(MCP_PATH, json={}).status_code, 503)
         send.assert_not_called()
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_gateway_auth_is_enforced_before_forwarding(self, send):
         self.assertIn(MCP_PATH, PROTECTED_PATHS)
         state.enable_auth = True
@@ -239,7 +239,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         send.assert_not_called()
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_missing_login_and_oversized_input_fail_without_forwarding(self, send):
         state.github_token = ""
         self.assertEqual(self.client.post(MCP_PATH, json={}).status_code, 503)
@@ -249,7 +249,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
         self.assertEqual(response.status_code, 413)
         send.assert_not_called()
 
-    @patch("ghc_api.routes.copilot_search.requests.request")
+    @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_unknown_length_upload_limit(self, send):
         with patch("ghc_api.app.COPILOT_MCP_MAX_BODY_BYTES", 32):
             for content_type in ("application/json", "application/octet-stream"):

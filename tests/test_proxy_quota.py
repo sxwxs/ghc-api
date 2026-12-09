@@ -24,8 +24,8 @@ from ghc_api.app import PROTECTED_PATHS, create_app
 from ghc_api.proxy.client import ProxyRequestError, ProxyRuntime
 from ghc_api.proxy.config import ProxyConfigError, ProxyRegistry, parse_proxy_config
 from ghc_api.proxy.quota import QuotaManager
-from ghc_api.routes import dashboard as dashboard_routes
-from ghc_api.routes import proxy as proxy_routes
+from ghc_api.web import routes as dashboard_routes
+from ghc_api.proxy import routes as proxy_routes
 from ghc_api.state import state
 
 

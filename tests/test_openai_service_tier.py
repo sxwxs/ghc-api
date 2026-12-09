@@ -4,31 +4,34 @@ from unittest import mock
 import pytest
 from flask import Flask, Response
 
-from ghc_api.lib import upstream as upstream_lib
-from ghc_api.paths import chat_direct, responses_direct
-from ghc_api.routes import openai
+from ghc_api.copilot import upstream as upstream_lib
+from ghc_api.llm.paths.chat_direct import handler as chat_direct
+from ghc_api.llm.paths.responses_direct import handler as responses_direct
+from ghc_api.llm.routes import chat as chat_route
+from ghc_api.llm.routes import responses as responses_route
+from ghc_api.state import state
+from ghc_api.storage.cache import cache as request_cache
 
 
 @pytest.fixture
 def client(monkeypatch):
     app = Flask(__name__)
-    app.register_blueprint(openai.openai_bp)
+    app.register_blueprint(chat_route.chat_bp)
+    app.register_blueprint(responses_route.responses_bp)
     monkeypatch.setattr(upstream_lib, "ensure_copilot_token", mock.Mock())
     monkeypatch.setattr(upstream_lib, "get_copilot_headers", mock.Mock(return_value={}))
     monkeypatch.setattr(
         upstream_lib, "get_copilot_base_url", lambda: "https://upstream.test"
     )
-    monkeypatch.setattr(openai, "supports_responses_api", lambda model: True)
-    monkeypatch.setattr(openai, "translate_model_name", lambda model: model)
+    monkeypatch.setattr(responses_route, "supports_responses_api", lambda model: True)
+    for route in (chat_route, responses_route):
+        monkeypatch.setattr(route, "translate_model_name", lambda model: model)
     monkeypatch.setattr(
-        openai, "_should_route_chat_completions_via_responses", lambda model: False
+        chat_route, "_should_route_chat_completions_via_responses", lambda model: False
     )
-    monkeypatch.setattr(openai.state, "max_connection_retries", 0)
-    monkeypatch.setattr(openai.state, "sse_keepalive_interval", 0)
-    add_req = mock.Mock()
-    monkeypatch.setattr(openai.cache, "add_request", add_req)
-    monkeypatch.setattr(chat_direct.cache, "add_request", add_req)
-    monkeypatch.setattr(responses_direct.cache, "add_request", add_req)
+    monkeypatch.setattr(state, "max_connection_retries", 0)
+    monkeypatch.setattr(state, "sse_keepalive_interval", 0)
+    monkeypatch.setattr(request_cache, "add_request", mock.Mock())
     upstream = mock.Mock(
         status_code=200, ok=True, text='{"id":"test","usage":{}}'
     )
@@ -57,7 +60,7 @@ def test_nonstream_omits_service_tier_and_preserves_original(client, path, tier)
     sent_kwargs = upstream_lib.post.call_args.kwargs
     forwarded = sent_kwargs["json"] if "json" in sent_kwargs else json.loads(sent_kwargs["data"].decode("utf-8"))
     assert forwarded == expected
-    cached = openai.cache.add_request.call_args.args[1]
+    cached = request_cache.add_request.call_args.args[1]
     assert cached["original_request_body"] == payload
     assert cached["request_body"] == expected
     assert response.json == {"id": "test", "usage": {}}
@@ -65,8 +68,8 @@ def test_nonstream_omits_service_tier_and_preserves_original(client, path, tier)
 
 @pytest.mark.parametrize("keepalive", [0, 15])
 def test_streaming_responses_omits_service_tier_before_post(client, monkeypatch, keepalive):
-    monkeypatch.setattr(openai.state, "sse_keepalive_interval", keepalive)
-    monkeypatch.setattr(openai.state, "responses_pre_header_grace", 1)
+    monkeypatch.setattr(state, "sse_keepalive_interval", keepalive)
+    monkeypatch.setattr(state, "responses_pre_header_grace", 1)
     handler = mock.Mock()
     handler.stream.return_value = Response(
         "data: test\n\n", mimetype="text/event-stream"
@@ -98,14 +101,14 @@ def test_chat_omits_service_tier_before_delegation(
     client, monkeypatch, via_responses, stream
 ):
     monkeypatch.setattr(
-        openai, "_should_route_chat_completions_via_responses",
+        chat_route, "_should_route_chat_completions_via_responses",
         lambda model: via_responses,
     )
     forward = mock.Mock(return_value=Response("test"))
     handler_name = (
         "chat_completions_via_responses" if via_responses else "stream_chat_completions"
     )
-    monkeypatch.setattr(openai, handler_name, forward)
+    monkeypatch.setattr(chat_route, handler_name, forward)
     payload = {
         "model": "test-model",
         "messages": [],

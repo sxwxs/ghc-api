@@ -30,19 +30,6 @@ HOP_BY_HOP = {
     "te", "trailers", "transfer-encoding", "upgrade",
 }
 
-SSE_MODULES = [
-    "ghc_api/sse/base.py",
-    "ghc_api/routes/openai.py",
-    "ghc_api/routes/anthropic.py",
-    "ghc_api/routes/agent.py",
-    "ghc_api/paths/chat_direct.py",
-    "ghc_api/paths/chat_via_responses.py",
-    "ghc_api/paths/messages_direct.py",
-    "ghc_api/paths/messages_via_chat.py",
-    "ghc_api/paths/messages_via_responses.py",
-    "ghc_api/paths/responses_direct.py",
-    "ghc_api/paths/responses_via_chat.py",
-]
 
 
 class HopByHopHeaderTest(unittest.TestCase):
@@ -50,8 +37,9 @@ class HopByHopHeaderTest(unittest.TestCase):
         import pathlib
 
         root = pathlib.Path(__file__).resolve().parent.parent
-        for rel in SSE_MODULES:
-            source = (root / rel).read_text(encoding="utf-8")
+        for path in sorted((root / "ghc_api").rglob("*.py")):
+            rel = path.relative_to(root).as_posix()
+            source = path.read_text(encoding="utf-8")
             for header in HOP_BY_HOP:
                 self.assertNotIn(
                     f'"{header.title()}": ',

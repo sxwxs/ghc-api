@@ -7,13 +7,18 @@ from pathlib import Path
 from unittest import mock
 
 from ghc_api.app import PROTECTED_PATHS, create_app
-from ghc_api.auth import AuthResult
-from ghc_api.cache import cache
+from ghc_api.auth.registry import AuthResult
+from ghc_api.storage.cache import cache
 from ghc_api.proxy.affinity import ProxyAffinityStore
 from ghc_api.proxy.auth import ProxyAuthProvider
 from ghc_api.proxy.client import ProxyRuntime
-from ghc_api.proxy.config import ProxyAuthConfig, ProxyConfigError, ProxyRegistry, parse_proxy_config
-from ghc_api.routes import proxy as proxy_routes
+from ghc_api.proxy.config import (
+    ProxyAuthConfig,
+    ProxyConfigError,
+    ProxyRegistry,
+    parse_proxy_config,
+)
+from ghc_api.proxy import routes as proxy_routes
 from ghc_api.state import state
 
 
@@ -389,7 +394,7 @@ class ShippedProxyExampleTest(unittest.TestCase):
                 yield block, data
 
     def test_example_config_file_parses(self):
-        path = REPO_ROOT / "upstream-proxies.example.yaml"
+        path = REPO_ROOT / "examples" / "upstream-proxies.example.yaml"
         data = __import__("yaml").safe_load(path.read_text(encoding="utf-8"))
         snapshot = parse_proxy_config(data)
         self.assertTrue(snapshot.profiles)
@@ -658,7 +663,7 @@ class ConfiguredProxyRouteTest(unittest.TestCase):
         )
 
         with mock.patch("ghc_api.proxy.client.requests.post", side_effect=[first, second]) as post, \
-                mock.patch("ghc_api.lib.upstream.ensure_copilot_token") as copilot_token:
+                mock.patch("ghc_api.copilot.upstream.ensure_copilot_token") as copilot_token:
             with self.app.test_client() as client:
                 response1 = client.post("/proxy/demo-profile/v1/responses", json={
                     "model": "demo-model",
@@ -759,7 +764,7 @@ class ConfiguredProxyRouteTest(unittest.TestCase):
         self.assertEqual(cached["upstream_api"], "messages")
 
     def test_messages_proxy_strips_ghc_api_reasoning_carriers(self):
-        from ghc_api.copilot_chat_compat import build_chat_reasoning_signature
+        from ghc_api.copilot.chat_conventions import build_chat_reasoning_signature
 
         upstream = FakeResponse(payload={
             "id": "msg-1", "type": "message", "role": "assistant", "model": "claude-deployment",

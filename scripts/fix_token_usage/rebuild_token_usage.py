@@ -67,7 +67,7 @@ def _normalize_timestamp(value) -> int:
 
 
 def _default_requests_dir() -> Path:
-    """Mirror ``ghc_api.utils.get_config_dir`` without importing the package
+    """Mirror ``ghc_api.settings.get_config_dir`` without importing the package
     (the script is meant to be runnable in isolation)."""
     if os.name == "nt":
         return Path(os.path.expandvars("%APPDATA%/ghc-api")) / "requests"
@@ -80,7 +80,7 @@ def _default_output_path() -> Path:
     ``~/.ghc-api/token_usage.jl`` and let the user override with ``--output``."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-        from ghc_api.config_sync import get_agent_root  # type: ignore
+        from ghc_api.agent.config_sync import get_agent_root
         agent_root = get_agent_root()
         if agent_root:
             return Path(agent_root) / "token_usage.jl"

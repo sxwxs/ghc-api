@@ -13,16 +13,20 @@ from unittest import mock
 import pytest
 from flask import Flask
 
-from ghc_api.cache import RequestCache
-from ghc_api.request_file_stats import _index_path_for, _meta_path_for, build_or_load_file_index
-from ghc_api.request_log import (
+from ghc_api.storage.cache import RequestCache
+from ghc_api.analytics.request_stats import (
+    _index_path_for,
+    _meta_path_for,
+    build_or_load_file_index,
+)
+from ghc_api.storage.request_log import (
     DEFAULT_RETENTION_DAYS,
     TRASH_DAYS,
     RequestLog,
     RequestLogError,
     resolve_retention_days,
 )
-from ghc_api.routes import dashboard as dashboard_routes
+from ghc_api.web import routes as dashboard_routes
 from ghc_api.state import state
 
 

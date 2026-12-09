@@ -1,7 +1,8 @@
 import unittest
 
 import ghc_api.state
-from ghc_api.routes.anthropic import apply_effort_policy, filter_payload_for_copilot
+from ghc_api.llm.routes.messages import apply_effort_policy
+from ghc_api.llm.paths.messages_direct.handler import filter_payload_for_copilot
 
 
 FAKE_MODELS = {"data": [

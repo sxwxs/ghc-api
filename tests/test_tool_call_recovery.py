@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from ghc_api.tool_call_recovery import LeakedToolCallTransformer
+from ghc_api.llm.paths.messages_direct.tool_call_recovery import LeakedToolCallTransformer
 
 
 def _delta_event(index, text):

@@ -6,16 +6,21 @@
 python -m pytest -q
 ```
 
-- Tests cannot reach the network: `tests/conftest.py` fails any test that
-  connects to a non-loopback address.
-- Stub Copilot by patching `ghc_api.lib.upstream` (for example
-  `mock.patch("ghc_api.lib.upstream.post")`). Code calls it through the
-  module (`upstream.post(...)`) so the patch applies wherever the caller lives.
+Conventions:
 
-- **Test boundaries.** `tests/test_architecture_boundaries.py` enforces pure
-  bridges, search-proxy isolation, and the `lib/upstream` seam.
-  `tests/test_settings.py` checks that `docs/configuration.md` matches
-  `ghc_api/settings.py`. See [Architecture](architecture.md).
+- **No network.** `tests/conftest.py` fails any test that connects to a
+  non-loopback address.
+- **Stub Copilot in one place.** Patch `ghc_api.copilot.upstream`, for example
+  `mock.patch("ghc_api.copilot.upstream.post")`. LLM code calls it through the
+  module (`upstream.post(...)`), so the patch reaches every path.
+- **Isolate the request cache** with `isolated_request_cache()` from
+  `tests/support.py`. It swaps the cache in every module that uses it, so a
+  test does not need to know where the code lives.
+- **Layout rules** (package size, pure bridges, the upstream seam) are enforced
+  by `tests/test_architecture_boundaries.py`; see [Architecture](architecture.md).
+- **Settings docs.** After changing `ghc_api/settings.py`, regenerate the block
+  in `docs/configuration.md` from `settings.render_docs_section()`;
+  `tests/test_settings.py` fails until they match.
 
 ## Never touch real ghc-api data
 
@@ -33,7 +38,7 @@ overhead; see its [README](../benchmarks/e2e/README.md).
 
 ## Web UI navigation
 
-Every page renders the same top bar from `ghc_api/static/nav.js` and
+Every page renders the same top bar from `ghc_api/web/static/nav.js` and
 `nav.css`, so a new page appears in the navigation everywhere at once. A
 template only declares its title and any page-specific buttons:
 

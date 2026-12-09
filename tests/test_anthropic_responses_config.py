@@ -6,9 +6,9 @@ from unittest import mock
 import yaml
 
 import ghc_api.state
-from ghc_api.api_helpers import anthropic_responses_wire_profile
+from ghc_api.copilot.models import anthropic_responses_wire_profile
 from ghc_api.app import create_app
-from ghc_api.generate_config import generate_config_file
+from ghc_api.settings import generate_config_file
 from ghc_api.main import apply_anthropic_responses_config
 
 
@@ -173,7 +173,7 @@ class AnthropicResponsesGeneratedConfigTest(unittest.TestCase):
     def test_generated_yaml_documents_runtime_fields_and_stateless_carrier(self):
         with tempfile.TemporaryDirectory() as directory:
             with mock.patch(
-                "ghc_api.generate_config.get_config_dir", return_value=directory
+                "ghc_api.settings.get_config_dir", return_value=directory
             ):
                 generate_config_file()
             text = (Path(directory) / "config.yaml").read_text(encoding="utf-8")

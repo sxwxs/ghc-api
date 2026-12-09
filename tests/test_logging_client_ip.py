@@ -5,8 +5,9 @@ import unittest
 from typing import Optional, get_type_hints
 from unittest import mock
 
-from ghc_api import utils
-from ghc_api.cache import RequestCache
+from ghc_api.auth import request_info
+from ghc_api.storage import diagnostics
+from ghc_api.storage.cache import RequestCache
 
 
 class FakeRequest:
@@ -21,30 +22,30 @@ class GetClientIpTests(unittest.TestCase):
             headers={"X-Forwarded-For": "203.0.113.5, 70.41.3.18, 150.172.238.178"},
             remote_addr="10.0.0.1",
         )
-        self.assertEqual(utils.get_client_ip(request), "203.0.113.5")
+        self.assertEqual(request_info.get_client_ip(request), "203.0.113.5")
 
     def test_falls_back_to_x_real_ip(self):
         request = FakeRequest(headers={"X-Real-IP": "198.51.100.7"}, remote_addr="10.0.0.1")
-        self.assertEqual(utils.get_client_ip(request), "198.51.100.7")
+        self.assertEqual(request_info.get_client_ip(request), "198.51.100.7")
 
     def test_falls_back_to_remote_addr(self):
         request = FakeRequest(remote_addr="192.0.2.44")
-        self.assertEqual(utils.get_client_ip(request), "192.0.2.44")
+        self.assertEqual(request_info.get_client_ip(request), "192.0.2.44")
 
     def test_unknown_when_nothing_available(self):
         request = FakeRequest(remote_addr=None)
-        self.assertEqual(utils.get_client_ip(request), "unknown")
+        self.assertEqual(request_info.get_client_ip(request), "unknown")
 
 
 class LogErrorRequestTests(unittest.TestCase):
     def test_upstream_status_code_type_allows_none(self):
-        hints = get_type_hints(utils.log_upstream_error)
+        hints = get_type_hints(diagnostics.log_upstream_error)
         self.assertEqual(hints["status_code"], Optional[int])
 
     def test_error_log_has_unix_timestamp_and_client_ip(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(utils, "get_config_dir", return_value=tmp):
-                utils.log_error_request(
+            with mock.patch.object(diagnostics, "get_config_dir", return_value=tmp):
+                diagnostics.log_error_request(
                     "/v1/messages",
                     {"model": "claude"},
                     "boom",
@@ -63,8 +64,8 @@ class LogErrorRequestTests(unittest.TestCase):
 
     def test_upstream_error_log_keeps_response_content_with_a_size_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(utils, "get_config_dir", return_value=tmp):
-                written = utils.log_upstream_error(
+            with mock.patch.object(diagnostics, "get_config_dir", return_value=tmp):
+                written = diagnostics.log_upstream_error(
                     operation="copilot_token_refresh",
                     endpoint="https://api.github.com/copilot_internal/v2/token",
                     status_code=502,

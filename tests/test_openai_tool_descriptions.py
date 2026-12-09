@@ -2,8 +2,10 @@ import unittest
 from unittest import mock
 
 from ghc_api.app import create_app
-from ghc_api.cache import cache
-from ghc_api.routes.openai import _normalize_responses_tool_descriptions
+from ghc_api.storage.cache import cache
+from ghc_api.llm.common.responses_payload import (
+    normalize_responses_tool_descriptions as _normalize_responses_tool_descriptions,
+)
 
 
 class ResponsesToolDescriptionNormalizationTests(unittest.TestCase):
@@ -104,10 +106,10 @@ class ResponsesToolDescriptionNormalizationTests(unittest.TestCase):
         }
         app = create_app()
 
-        with mock.patch("ghc_api.lib.upstream.ensure_copilot_token"), \
-             mock.patch("ghc_api.routes.openai.supports_responses_api", return_value=True), \
-             mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={}), \
-             mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()) as post:
+        with mock.patch("ghc_api.copilot.upstream.ensure_copilot_token"), \
+             mock.patch("ghc_api.llm.routes.responses.supports_responses_api", return_value=True), \
+             mock.patch("ghc_api.copilot.upstream.get_copilot_headers", return_value={}), \
+             mock.patch("ghc_api.copilot.upstream.post", return_value=FakeResponse()) as post:
             with app.test_client() as client:
                 response = client.post("/v1/responses", json=payload)
 

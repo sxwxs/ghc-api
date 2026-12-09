@@ -5,10 +5,12 @@ from unittest import mock
 
 from flask import Flask
 
-from ghc_api.lib import upstream as upstream_lib
-from ghc_api.cache import RequestCache
-from ghc_api.routes import anthropic as anthropic_module
-from ghc_api.sse import base as base_module
+from support import isolated_request_cache
+from ghc_api.copilot import upstream as upstream_lib
+from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.paths.messages_via_chat import handler as messages_via_chat
+from ghc_api.llm.routes import messages as anthropic_module
+from ghc_api.llm.common import sse as base_module
 
 
 class _FakeStreamResponse:
@@ -38,8 +40,7 @@ class DirectAnthropicPreResponseKeepaliveTest(unittest.TestCase):
         self.app = Flask(__name__)
         self.cache = RequestCache()
         self._patches = [
-            mock.patch.object(anthropic_module, "cache", self.cache),
-            mock.patch.object(base_module, "cache", self.cache),
+            isolated_request_cache(self.cache),
             mock.patch.object(anthropic_module.state, "sse_keepalive_interval", 0.05),
             mock.patch.object(anthropic_module.state, "enable_tool_call_recovery", False),
         ]
@@ -115,7 +116,7 @@ class DirectAnthropicPreResponseKeepaliveTest(unittest.TestCase):
 
         with mock.patch.object(upstream_lib, "post", side_effect=slow_post):
             with self.app.test_request_context("/v1/messages", method="POST"):
-                response = anthropic_module.stream_anthropic_messages(
+                response = messages_via_chat.stream_messages_via_chat(
                     openai_payload={
                         "model": "gpt-5",
                         "messages": [{"role": "user", "content": "hello"}],

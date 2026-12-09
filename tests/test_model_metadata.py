@@ -3,8 +3,8 @@ import unittest
 from unittest import mock
 
 from ghc_api.app import create_app
-from ghc_api.auth import AuthResult
-from ghc_api.model_metadata import normalize_model_metadata
+from ghc_api.auth.registry import AuthResult
+from ghc_api.copilot.models import normalize_model_metadata
 from ghc_api.state import state
 
 
@@ -43,8 +43,8 @@ class ModelMetadataTest(unittest.TestCase):
 
     def test_list_and_detail_share_metadata_without_refreshing_cached_catalog(self):
         original = copy.deepcopy(state.models)
-        with mock.patch("ghc_api.lib.models.fetch_models") as fetch:
-            with mock.patch("ghc_api.lib.upstream.refresh_copilot_token") as refresh:
+        with mock.patch("ghc_api.copilot.models.fetch_models") as fetch:
+            with mock.patch("ghc_api.copilot.upstream.refresh_copilot_token") as refresh:
                 for prefix in ("/v1/models", "/models"):
                     with self.subTest(prefix=prefix):
                         listing = self.client.get(prefix)
@@ -105,7 +105,7 @@ class ModelMetadataTest(unittest.TestCase):
 
     def test_empty_catalog_is_a_valid_list(self):
         state.models = {"data": []}
-        with mock.patch("ghc_api.lib.models.fetch_models") as fetch:
+        with mock.patch("ghc_api.copilot.models.fetch_models") as fetch:
             response = self.client.get("/v1/models")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["data"], [])
@@ -119,7 +119,7 @@ class ModelMetadataTest(unittest.TestCase):
         for path in ("/v1/models", "/models/vendor/example-model", "/v1/models/full/"):
             with self.subTest(path=path):
                 state.models = None
-                with mock.patch("ghc_api.lib.models.fetch_models", side_effect=fetch_catalog) as fetch:
+                with mock.patch("ghc_api.copilot.models.fetch_models", side_effect=fetch_catalog) as fetch:
                     response = self.client.get(path)
                 self.assertEqual(response.status_code, 200)
                 fetch.assert_called_once_with()
@@ -130,7 +130,7 @@ class ModelMetadataTest(unittest.TestCase):
                 with self.subTest(result=result, path=path):
                     state.models = None
                     kwargs = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
-                    with mock.patch("ghc_api.lib.models.fetch_models", **kwargs):
+                    with mock.patch("ghc_api.copilot.models.fetch_models", **kwargs):
                         response = self.client.get(path)
                     self.assertEqual(response.status_code, 502)
                     self.assertEqual(response.get_json()["error"]["code"], "model_catalog_unavailable")
@@ -150,7 +150,7 @@ class ModelMetadataTest(unittest.TestCase):
         paths = ("/v1/models", "/models/vendor/example-model", "/v1/models/vendor/example-model",
                  "/v1/models/full", "/v1/models/full/", "/models/full", "/models/full/")
         with mock.patch("ghc_api.app.require_auth", return_value=denied) as require:
-            with mock.patch("ghc_api.lib.models.fetch_models") as fetch:
+            with mock.patch("ghc_api.copilot.models.fetch_models") as fetch:
                 for path in paths:
                     with self.subTest(path=path):
                         self.assertEqual(self.client.get(path).status_code, 401)

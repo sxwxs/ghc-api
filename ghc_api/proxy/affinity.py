@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Dict, Optional
 
-from ..utils import get_config_dir
+from ..settings import get_config_dir
 from .config import ProxyApiConfig, ProxyModelApiConfig, ProxyModelConfig, ProxyProfileConfig
 
 

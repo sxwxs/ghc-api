@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest import mock
 
 from ghc_api.app import create_app
-from ghc_api import request_file_stats as stats
-from ghc_api.routes import dashboard as dashboard_routes
+from ghc_api.analytics import request_stats as stats
+from ghc_api.web import routes as dashboard_routes
 
 
 class RequestStatsRoutesTests(unittest.TestCase):

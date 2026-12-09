@@ -4,11 +4,10 @@ from unittest import mock
 import pytest
 import yaml
 
-from ghc_api.lib import upstream as upstream_lib
-from ghc_api import api_helpers
+from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.main import apply_upstream_config, configure_ghe_endpoint
 from ghc_api.state import state
-from ghc_api.utils import get_config_dir
+from ghc_api.settings import get_config_dir
 
 
 def test_copilot_base_url_override_takes_precedence():
@@ -36,7 +35,7 @@ def test_github_base_url_override_takes_precedence():
     "https://copilot-api.octocorp.ghe.com",
 ])
 def test_resolve_ghe_endpoints_accepts_common_endpoint_forms(endpoint):
-    assert api_helpers.resolve_ghe_endpoints(endpoint) == {
+    assert upstream_lib.resolve_ghe_endpoints(endpoint) == {
         "github_web_base_url": "https://octocorp.ghe.com",
         "github_api_base_url": "https://api.octocorp.ghe.com",
         "copilot_api_base_url": "https://copilot-api.octocorp.ghe.com",
@@ -53,7 +52,7 @@ def test_resolve_ghe_endpoints_accepts_common_endpoint_forms(endpoint):
 ])
 def test_resolve_ghe_endpoints_rejects_invalid_values(endpoint):
     with pytest.raises(ValueError):
-        api_helpers.resolve_ghe_endpoints(endpoint)
+        upstream_lib.resolve_ghe_endpoints(endpoint)
 
 
 def test_configure_ghe_endpoint_updates_config_without_dropping_comments(tmp_path):
@@ -108,7 +107,7 @@ def test_github_web_base_url_defaults_to_github_com():
     old = state.github_api_base_url
     try:
         state.github_api_base_url = ""
-        assert api_helpers.get_github_web_base_url() == "https://github.com"
+        assert upstream_lib.get_github_web_base_url() == "https://github.com"
     finally:
         state.github_api_base_url = old
 
@@ -117,7 +116,7 @@ def test_github_web_base_url_is_derived_for_ghe_data_residency():
     old = state.github_api_base_url
     try:
         state.github_api_base_url = "https://api.octocorp.ghe.com/"
-        assert api_helpers.get_github_web_base_url() == "https://octocorp.ghe.com"
+        assert upstream_lib.get_github_web_base_url() == "https://octocorp.ghe.com"
     finally:
         state.github_api_base_url = old
 
@@ -134,7 +133,7 @@ def test_github_web_base_url_rejects_unsafe_or_ambiguous_overrides(url):
     try:
         state.github_api_base_url = url
         with pytest.raises(ValueError):
-            api_helpers.get_github_web_base_url()
+            upstream_lib.get_github_web_base_url()
     finally:
         state.github_api_base_url = old
 
