@@ -13,7 +13,7 @@ the dashboard and admin routes do not check tokens.
 | POST | `/v1/chat/completions` | OpenAI Chat Completions. See [compatibility](compatibility.md#v1chatcompletions). |
 | POST | `/v1/responses` | OpenAI Responses. See [compatibility](compatibility.md#v1responses). |
 | POST | `/v1/messages` | Anthropic Messages. See [compatibility](compatibility.md#v1messages). |
-| POST | `/v1/messages/count_tokens` | Anthropic token counting. |
+| POST | `/v1/messages/count_tokens` | Anthropic token counting. Forwarded to Copilot's `/v1/messages/count_tokens`; if Copilot fails, ghc-api returns a local tiktoken estimate instead. For non-Claude models Copilot's count is character-based (about 3.5 characters per token), not a real tokenizer count. |
 | POST | `/v1/embeddings` | OpenAI Embeddings. |
 | POST | `/v1/images/generations`, `/v1/images/edits` | See [Images](features/images.md). |
 | POST | `/v1/systemone`, `/v1/decisions` | See [Decision models](features/decision-models.md). |

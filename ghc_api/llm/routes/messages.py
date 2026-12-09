@@ -9,8 +9,9 @@ import copy
 import json
 import time
 import uuid
-from typing import Dict
+from typing import Dict, Optional
 
+import requests
 from flask import Blueprint, jsonify, request
 
 from ...analytics.counters import counters
@@ -30,12 +31,16 @@ from ...copilot.models import (
 from ...state import state
 from ..common.image_trim import trim_excess_anthropic_images
 from ..common.reasoning_carrier import strip_reasoning_carriers_from_messages_payload
-from ..paths.messages_direct.handler import handle_direct_anthropic_request
+from ..paths.messages_direct.handler import (
+    filter_payload_for_copilot,
+    get_anthropic_headers,
+    handle_direct_anthropic_request,
+)
 from ..paths.messages_via_chat.bridge import (
     apply_system_prompt_filters,
     apply_tool_result_suffix_filter,
 )
-from ..paths.messages_via_chat.handler import handle_translated_request
+from ..paths.messages_via_chat.handler import _anthropic_messages_have_vision, handle_translated_request
 from ..paths.messages_via_responses.handler import (
     _anthropic_json_error,
     handle_responses_anthropic_request,
@@ -382,11 +387,50 @@ def apply_tool_result_suffix_filter_to_payload(payload: Dict) -> Dict:
     return payload
 
 
+# Seconds. A client waits on this before it can send its turn, so a slow
+# Copilot answer is cut short and estimated locally instead.
+COUNT_TOKENS_UPSTREAM_TIMEOUT = 15
+
+
+def _count_tokens_via_copilot(payload: Dict, model_id: str) -> Optional[Dict]:
+    """Ask Copilot's ``/v1/messages/count_tokens``; return its body, or None to estimate locally.
+
+    Copilot serves this endpoint for every chat model, not only Claude, and it
+    does not cost premium requests. For non-Claude models its number is a
+    character-based estimate (about one token per 3.5 characters plus a fixed
+    overhead), not a real tokenizer count.
+    """
+    body = filter_payload_for_copilot({**payload, "model": model_id})
+    headers = get_anthropic_headers(_anthropic_messages_have_vision(body.get("messages", [])))
+    headers["X-Initiator"] = "agent"
+    try:
+        response = upstream.post(
+            f"{upstream.get_copilot_base_url()}/v1/messages/count_tokens",
+            headers=headers, json=body, timeout=COUNT_TOKENS_UPSTREAM_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        reason = f"request failed: {exc}"
+    else:
+        try:
+            data = response.json() if response.status_code == 200 else None
+        except ValueError:
+            data = None
+        input_tokens = data.get("input_tokens") if isinstance(data, dict) else None
+        if isinstance(input_tokens, int) and not isinstance(input_tokens, bool):
+            counters.incr("count_tokens.upstream")
+            return data
+        reason = f"HTTP {response.status_code}: {(response.text or '').strip()[:200]}"
+    print(f"[count_tokens] Copilot could not count for {model_id} ({reason}); using local estimate")
+    counters.incr("count_tokens.local_fallback")
+    return None
+
+
 @messages_bp.route("/v1/messages/count_tokens", methods=["POST"])
 def anthropic_count_tokens():
     """Handle Anthropic token counting API.
 
     This endpoint counts tokens in the request payload for context window management.
+    Copilot answers first; a local tiktoken estimate covers any Copilot failure.
     """
     try:
         upstream.ensure_copilot_token()
@@ -411,6 +455,10 @@ def anthropic_count_tokens():
         if not selected_model:
             print(f"[count_tokens] Model {model_id} not found, returning default token count")
             return jsonify({"input_tokens": 1})
+
+        upstream_count = _count_tokens_via_copilot(payload, model_id)
+        if upstream_count is not None:
+            return jsonify(upstream_count)
 
         # Count tokens from system prompt
         total_tokens = 0
