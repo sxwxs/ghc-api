@@ -116,7 +116,7 @@ make the metadata available to clients; a pi integration must read and apply it.
 
 ### Run the pi extension
 
-The [example extension](../examples/pi/ghc-api.ts) fetches the catalog during
+The [example extension](../../examples/pi/ghc-api.ts) fetches the catalog during
 startup and registers the `ghc-api` provider with each model's advertised limits.
 Run from the repository root with a server running the metadata implementation:
 

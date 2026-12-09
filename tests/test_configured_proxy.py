@@ -394,7 +394,7 @@ class ShippedProxyExampleTest(unittest.TestCase):
                 yield block, data
 
     def test_example_config_file_parses(self):
-        path = REPO_ROOT / "upstream-proxies.example.yaml"
+        path = REPO_ROOT / "examples" / "upstream-proxies.example.yaml"
         data = __import__("yaml").safe_load(path.read_text(encoding="utf-8"))
         snapshot = parse_proxy_config(data)
         self.assertTrue(snapshot.profiles)
