@@ -9,10 +9,10 @@ from unittest import mock
 
 import pytest
 
-from ghc_api import file_logging
+from ghc_api.storage import file_logging
 from ghc_api.search.anysearch import log as anysearch_log
 from ghc_api.search.webiq import log as webiq_log
-from ghc_api.request_log import request_log
+from ghc_api.storage.request_log import request_log
 from ghc_api.state import state
 
 
@@ -67,7 +67,7 @@ def test_concurrent_records_remain_whole(log_writer):
         for number in range(2):
             write({"id": f"{worker}-{number}", "body": body})
 
-    with mock.patch("ghc_api.file_logging.open", side_effect=split_open):
+    with mock.patch("ghc_api.storage.file_logging.open", side_effect=split_open):
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(write_records, range(workers)))
 
@@ -95,7 +95,7 @@ def test_disabled_logging_does_not_open_a_file(log_writer, monkeypatch):
     if flag is None:
         pytest.skip("the request log cannot be disabled")
     monkeypatch.setattr(state, flag, False)
-    with mock.patch("ghc_api.file_logging.open") as open_file:
+    with mock.patch("ghc_api.storage.file_logging.open") as open_file:
         write({"id": "disabled"})
         open_file.assert_not_called()
     assert not directory.exists()
@@ -105,7 +105,7 @@ def test_disabled_logging_does_not_open_a_file(log_writer, monkeypatch):
 def test_disk_failure_is_reported_and_releases_lock(log_writer, failure_at, capsys):
     write, _, directory = log_writer
     error = OSError("private-path-or-key")
-    with mock.patch("ghc_api.file_logging.open") as open_file:
+    with mock.patch("ghc_api.storage.file_logging.open") as open_file:
         handle = open_file.return_value
         if failure_at == "open":
             open_file.side_effect = error

@@ -7,12 +7,11 @@ from unittest import mock
 
 import requests
 
-from ghc_api.lib import upstream as upstream_lib
+from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.app import create_app
-from ghc_api.cache import RequestCache
-from ghc_api.paths import responses_direct as responses_direct_path
-from ghc_api.routes import openai as openai_routes
-from ghc_api.sse import base as base_module
+from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.paths.responses_direct import handler as responses_direct_path
+from ghc_api.llm.common import sse as base_module
 from ghc_api.state import state
 
 

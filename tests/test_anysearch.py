@@ -10,9 +10,9 @@ import requests
 
 from ghc_api.search.anysearch import client as anysearch
 from ghc_api.app import PROTECTED_PATHS, create_app
-from ghc_api.auth import AuthResult
-from ghc_api.cache import cache
-from ghc_api.counters import counters
+from ghc_api.auth.registry import AuthResult
+from ghc_api.storage.cache import cache
+from ghc_api.analytics.counters import counters
 from ghc_api.state import state
 
 
@@ -269,7 +269,7 @@ def test_invalid_config_is_rejected(config):
 
 def test_generated_config_has_safe_defaults(tmp_path, monkeypatch):
     import yaml
-    from ghc_api.generate_config import generate_config_file
+    from ghc_api.settings import generate_config_file
 
     monkeypatch.setenv("GHC_API_CONFIG_DIR", str(tmp_path))
     generate_config_file()

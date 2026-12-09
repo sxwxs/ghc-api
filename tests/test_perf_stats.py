@@ -7,17 +7,17 @@ from unittest import mock
 
 from flask import Flask
 
-from ghc_api.cache import RequestCache
-from ghc_api.perf_stats import (
+from ghc_api.storage.cache import RequestCache
+from ghc_api.analytics.live_stats import (
     PerfStats,
     is_output_event,
     parse_window,
     perf_stats,
     tokens_per_second,
 )
-from ghc_api.routes import dashboard as dashboard_routes
-from ghc_api.sse import AnthropicDirectStreamHandler
-from ghc_api.sse import base as sse_base
+from ghc_api.web import routes as dashboard_routes
+from ghc_api.llm.paths.messages_direct.stream import AnthropicDirectStreamHandler
+from ghc_api.llm.common import sse as sse_base
 
 
 class _FakeResponse:
@@ -261,7 +261,7 @@ class CacheSpeedFieldTests(unittest.TestCase):
         self.assertGreaterEqual(in_flight[0]["elapsed"], 0.0)
 
     def test_restored_requests_do_not_feed_live_metrics_or_stats(self) -> None:
-        from ghc_api.perf_stats import perf_stats
+        from ghc_api.analytics.live_stats import perf_stats
 
         before = perf_stats.snapshot(window_seconds=None)["samples_recorded"]
         restored = self.cache.restore([{
@@ -368,7 +368,7 @@ class StreamingHandlerSpeedTests(unittest.TestCase):
 
 class LiveStatsRouteTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.app = Flask(__name__, template_folder="../ghc_api/templates")
+        self.app = Flask(__name__, template_folder="../ghc_api/web/templates")
         self.app.register_blueprint(dashboard_routes.dashboard_bp)
         self.client = self.app.test_client()
         dashboard_routes.perf_stats.reset()

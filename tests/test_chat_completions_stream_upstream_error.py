@@ -4,11 +4,11 @@ from unittest import mock
 import pytest
 import requests
 
-from ghc_api.lib import upstream as upstream_lib
+from support import request_cache_modules
+from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.app import create_app
-from ghc_api.cache import RequestCache
-from ghc_api.paths import chat_direct
-from ghc_api.routes import openai
+from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.paths.chat_direct import handler as chat_direct
 from ghc_api.state import state
 
 
@@ -34,8 +34,8 @@ class _FakeUpstreamResponse:
 @pytest.fixture
 def chat_client(monkeypatch):
     cache = RequestCache()
-    monkeypatch.setattr(chat_direct, "cache", cache)
-    monkeypatch.setattr(chat_direct.handler, "cache_target", lambda: cache)
+    for module in request_cache_modules():
+        monkeypatch.setattr(module, "cache", cache)
     monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: None)
     monkeypatch.setattr(upstream_lib, "get_copilot_headers", lambda enable_vision=False: {"Authorization": "Bearer test"})
     monkeypatch.setattr(upstream_lib, "get_copilot_base_url", lambda: "https://copilot.invalid")

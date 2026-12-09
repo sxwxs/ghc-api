@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ghc_api import request_file_stats as stats
+from ghc_api.analytics import request_stats as stats
 
 
 class RequestFileStatsTestCase(unittest.TestCase):

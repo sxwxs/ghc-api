@@ -107,7 +107,7 @@ def test_first_run_generates_and_opens_config_before_starting(startup_env, edito
 def test_generate_config_file_never_opens_an_editor(tmp_path, monkeypatch):
     """Only the CLI opens the editor; any other caller (tests included) must
     not block on Notepad."""
-    from ghc_api import generate_config
+    from ghc_api import settings as generate_config
 
     monkeypatch.setenv("GHC_API_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(generate_config.platform, "system", lambda: "Windows")

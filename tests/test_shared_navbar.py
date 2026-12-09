@@ -10,8 +10,8 @@ import re
 import unittest
 from pathlib import Path
 
-TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "ghc_api" / "templates"
-STATIC_DIR = Path(__file__).resolve().parent.parent / "ghc_api" / "static"
+TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "ghc_api" / "web" / "templates"
+STATIC_DIR = Path(__file__).resolve().parent.parent / "ghc_api" / "web" / "static"
 
 # signup.html is deliberately nav-less: it is the one page an unapproved,
 # unauthenticated visitor sees, so it must not advertise admin pages.

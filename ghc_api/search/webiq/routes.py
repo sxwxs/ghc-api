@@ -29,11 +29,12 @@ from typing import Any, Optional, Tuple
 
 from flask import Blueprint, Response, g, jsonify, request, stream_with_context
 
-from ...auth import ANONYMOUS_USER_ID, redact_auth_headers
-from ...cache import cache
-from ...counters import counters
+from ...analytics.counters import counters
+from ...auth.registry import ANONYMOUS_USER_ID
+from ...auth.request_info import get_client_ip, redact_auth_headers
 from ...state import state
-from ...utils import get_client_ip
+from ...storage.cache import cache
+from ..http import passthrough_headers
 from .client import (
     API_PATHS,
     MCP_PATH,
@@ -41,16 +42,11 @@ from .client import (
     WebIQError,
     endpoint_for,
     mcp_request,
-    passthrough_headers,
     result_count,
     search,
 )
-from .log import (
-    STATE_CANCELLED,
-    STATE_COMPLETED,
-    STATE_ERROR,
-    record_search_to_file,
-)
+from .log import STATE_CANCELLED, STATE_COMPLETED, STATE_ERROR, record_search_to_file
+
 
 webiq_bp = Blueprint("webiq", __name__)
 

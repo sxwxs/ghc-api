@@ -38,9 +38,10 @@ calls, no silent tool rewriting, no search failure escalating into a failed
 chat request.
 """
 
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional
 
 import requests
+
 
 TOOL_NAME = "webiq_search"
 
@@ -111,8 +112,6 @@ MCP_STANDARD_REQUEST_HEADERS = frozenset({
 # Kept as a public compatibility constant for clients/tests that imported the
 # original web-only endpoint.
 ENDPOINT = API_BASE_URL + WEB_PATH
-
-from ...lib.http import DROPPED_RESPONSE_HEADERS, passthrough_headers  # noqa: F401
 
 
 class WebIQError(RuntimeError):

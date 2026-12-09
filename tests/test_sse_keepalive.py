@@ -11,8 +11,8 @@ import unittest
 
 import requests
 
-from ghc_api.counters import counters
-from ghc_api.sse.keepalive import (
+from ghc_api.analytics.counters import counters
+from ghc_api.llm.common.keepalive import (
     BackgroundResult,
     KEEPALIVE,
     iter_lines_with_keepalive,

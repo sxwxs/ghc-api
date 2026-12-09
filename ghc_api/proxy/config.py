@@ -12,8 +12,8 @@ from typing import Dict, Optional, Tuple
 
 import yaml
 
-from ..auth import is_credential_header_name
-from ..utils import get_config_dir
+from ..auth.request_info import is_credential_header_name
+from ..settings import get_config_dir
 
 
 SUPPORTED_APIS = frozenset({"responses", "chat_completions", "messages", "systemone"})

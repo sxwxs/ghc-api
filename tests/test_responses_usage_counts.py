@@ -2,7 +2,7 @@
 
 import pytest
 
-from ghc_api.utils import responses_usage_counts
+from ghc_api.llm.common.responses_payload import responses_usage_counts
 
 
 def test_splits_cached_reads_and_cache_writes_out_of_input():

@@ -3,21 +3,23 @@ import unittest
 from unittest import mock
 
 import ghc_api.state
-from ghc_api.api_helpers import (
+from ghc_api.copilot.models import (
     _configured_chat_completions_support_by_models_id,
     apply_configured_chat_completions_support,
 )
 from ghc_api.app import create_app
-from ghc_api.cache import cache
-from ghc_api.config import chat_completions_model_support
-from ghc_api.routes.openai import (
+from ghc_api.storage.cache import cache
+from ghc_api.copilot.models import chat_completions_model_support
+from ghc_api.llm.paths.chat_via_responses.bridge import (
     _chat_completions_to_responses_payload,
     _responses_to_chat_completion,
-    _should_route_chat_completions_via_responses,
-    chat_completions_via_responses,
-    stream_chat_completions,
-    stream_chat_completions_via_responses,
 )
+from ghc_api.llm.routes.chat import _should_route_chat_completions_via_responses
+from ghc_api.llm.paths.chat_via_responses.handler import (
+    handle_chat_via_responses as chat_completions_via_responses,
+    stream_chat_via_responses as stream_chat_completions_via_responses,
+)
+from ghc_api.llm.paths.chat_direct.handler import stream_chat_completions
 
 
 class ChatCompletionsModelSupportTest(unittest.TestCase):
@@ -232,9 +234,9 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
             b'data: {"type":"response.completed","response":{"output":[]}}',
         ]
         with (
-            mock.patch("ghc_api.lib.upstream.ensure_copilot_token"),
-            mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={}),
-            mock.patch("ghc_api.lib.upstream.post", return_value=upstream) as post,
+            mock.patch("ghc_api.copilot.upstream.ensure_copilot_token"),
+            mock.patch("ghc_api.copilot.upstream.get_copilot_headers", return_value={}),
+            mock.patch("ghc_api.copilot.upstream.post", return_value=upstream) as post,
         ):
             response = create_app().test_client().post("/v1/chat/completions", json={
                 "model": model, "messages": [{"role": "user", "content": "Reply with OK."}],
@@ -431,7 +433,7 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         }
 
         with app.test_request_context("/v1/chat/completions"):
-            with mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()):
+            with mock.patch("ghc_api.copilot.upstream.post", return_value=FakeResponse()):
                 response = chat_completions_via_responses(
                     payload=payload,
                     headers={},
@@ -594,7 +596,7 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         app = create_app()
 
         with app.test_request_context("/v1/chat/completions"):
-            with mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()):
+            with mock.patch("ghc_api.copilot.upstream.post", return_value=FakeResponse()):
                 response = stream_chat_completions(
                     payload={"model": "claude-sonnet-4.6", "stream": True},
                     headers={},
@@ -640,7 +642,7 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         before = cache.request_count
 
         with app.test_request_context("/v1/chat/completions"):
-            with mock.patch("ghc_api.lib.upstream.post", return_value=FakeResponse()):
+            with mock.patch("ghc_api.copilot.upstream.post", return_value=FakeResponse()):
                 response = stream_chat_completions(
                     payload={"model": "gpt-5", "stream": True},
                     headers={},
@@ -664,7 +666,7 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
 
 
     def test_streaming_responses_sse_error_event_emits_error_and_records_failure(self):
-        from ghc_api.cache import cache
+        from ghc_api.storage.cache import cache
 
         class FakeErrorStreamResponse:
             status_code = 200

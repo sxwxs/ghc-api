@@ -54,6 +54,6 @@ setup(
     },
     include_package_data=True,
     package_data={
-        "ghc_api": ["templates/*", "static/*"],
+        "ghc_api": ["web/templates/*", "web/static/*"],
     },
 )

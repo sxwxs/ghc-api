@@ -6,10 +6,10 @@ from contextlib import redirect_stdout
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
-from ghc_api.lib.upstream import refresh_copilot_token
+from ghc_api.copilot.upstream import refresh_copilot_token
 from ghc_api.app import create_app, initialize_app
 from ghc_api.state import state
-from ghc_api.token_manager import (
+from ghc_api.copilot.token_manager import (
     GitHubDeviceFlowManager,
     delete_github_token_file,
     get_github_token,
@@ -24,7 +24,7 @@ from ghc_api.token_manager import (
 class TokenFileTests(unittest.TestCase):
     def test_delete_token_file_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory, patch(
-            "ghc_api.token_manager.get_config_dir", return_value=directory
+            "ghc_api.copilot.token_manager.get_config_dir", return_value=directory
         ):
             self.assertTrue(save_github_token_to_file("secret"))
             self.assertTrue(os.path.exists(get_token_file_path()))
@@ -35,7 +35,7 @@ class TokenFileTests(unittest.TestCase):
     def test_get_token_file_path_does_not_create_config_directory(self):
         with tempfile.TemporaryDirectory() as parent:
             config_dir = os.path.join(parent, "missing-config-dir")
-            with patch("ghc_api.token_manager.get_config_dir", return_value=config_dir):
+            with patch("ghc_api.copilot.token_manager.get_config_dir", return_value=config_dir):
                 self.assertEqual(
                     get_token_file_path(),
                     os.path.join(config_dir, "github_token.txt"),
@@ -47,12 +47,12 @@ class TokenFileTests(unittest.TestCase):
         try:
             state.github_token_source = "unconfigured"
             with patch.dict(os.environ, {"GITHUB_TOKEN": ""}), patch(
-                "ghc_api.token_manager.load_github_token_from_file", return_value=None
+                "ghc_api.copilot.token_manager.load_github_token_from_file", return_value=None
             ), patch(
-                "ghc_api.token_manager.authenticate_github_device_flow",
+                "ghc_api.copilot.token_manager.authenticate_github_device_flow",
                 return_value="github-token",
             ), patch(
-                "ghc_api.token_manager.save_github_token_to_file", return_value=True
+                "ghc_api.copilot.token_manager.save_github_token_to_file", return_value=True
             ):
                 self.assertEqual(get_github_token(), "github-token")
             self.assertEqual(state.github_token_source, "device_flow")
@@ -67,7 +67,7 @@ class DeviceFlowRequestTests(unittest.TestCase):
     def tearDown(self):
         state.github_api_base_url = self.github_api_base_url
 
-    @patch("ghc_api.token_manager.requests.post")
+    @patch("ghc_api.copilot.token_manager.requests.post")
     def test_ghe_device_code_uses_configured_tenant(self, post):
         state.github_api_base_url = "https://api.octocorp.ghe.com/"
         response = Mock(ok=True)
@@ -87,8 +87,8 @@ class DeviceFlowRequestTests(unittest.TestCase):
             "https://octocorp.ghe.com/login/device/code",
         )
 
-    @patch("ghc_api.token_manager.time.sleep")
-    @patch("ghc_api.token_manager.requests.post")
+    @patch("ghc_api.copilot.token_manager.time.sleep")
+    @patch("ghc_api.copilot.token_manager.requests.post")
     def test_ghe_device_flow_poll_uses_configured_tenant(self, post, _sleep):
         state.github_api_base_url = "https://api.octocorp.ghe.com"
         response = Mock(ok=True)
@@ -107,7 +107,7 @@ class DeviceFlowRequestTests(unittest.TestCase):
             "https://octocorp.ghe.com/login/oauth/access_token",
         )
 
-    @patch("ghc_api.token_manager.requests.post")
+    @patch("ghc_api.copilot.token_manager.requests.post")
     def test_device_code_error_response_is_truncated(self, post):
         post.return_value = Mock(ok=False, status_code=502, text="x" * 1000)
 
@@ -138,7 +138,7 @@ class DeviceFlowManagerTests(unittest.TestCase):
             }
 
         with patch(
-            "ghc_api.token_manager.request_github_device_code",
+            "ghc_api.copilot.token_manager.request_github_device_code",
             side_effect=request_device_code,
         ) as request_mock, patch.object(manager, "_complete"):
             first = Thread(target=manager.start)
@@ -162,8 +162,8 @@ class DeviceFlowManagerTests(unittest.TestCase):
         manager._session = replacement_session
 
         with patch(
-            "ghc_api.token_manager.poll_github_device_flow", return_value="old-token"
-        ), patch("ghc_api.token_manager.save_github_token_to_file") as save_token:
+            "ghc_api.copilot.token_manager.poll_github_device_flow", return_value="old-token"
+        ), patch("ghc_api.copilot.token_manager.save_github_token_to_file") as save_token:
             manager._complete(stale_session)
 
         save_token.assert_not_called()
@@ -174,7 +174,7 @@ class DeviceFlowManagerTests(unittest.TestCase):
         completing_session = {"status": "completing"}
         manager._session = completing_session
 
-        with patch("ghc_api.token_manager.request_github_device_code") as request_code:
+        with patch("ghc_api.copilot.token_manager.request_github_device_code") as request_code:
             status = manager.start()
 
         request_code.assert_not_called()
@@ -208,7 +208,7 @@ class CopilotRefreshStatusTests(unittest.TestCase):
         for name, value in self.saved.items():
             setattr(state, name, value)
 
-    @patch("ghc_api.lib.upstream.requests.get")
+    @patch("ghc_api.copilot.upstream.requests.get")
     def test_success_is_recorded(self, get):
         response = Mock(ok=True)
         response.json.return_value = {"token": "copilot-token", "refresh_in": 1800}
@@ -222,8 +222,8 @@ class CopilotRefreshStatusTests(unittest.TestCase):
         self.assertIsNotNone(state.token_refresh_last_success_at)
         self.assertIsNone(state.token_refresh_last_error)
 
-    @patch("ghc_api.lib.upstream.log_upstream_error")
-    @patch("ghc_api.lib.upstream.requests.get")
+    @patch("ghc_api.copilot.upstream.log_upstream_error")
+    @patch("ghc_api.copilot.upstream.requests.get")
     def test_http_failure_is_recorded(self, get, log_upstream_error):
         get.return_value = Mock(ok=False, status_code=502, text="bad gateway")
 
@@ -270,10 +270,10 @@ class ApplicationInitializationTests(unittest.TestCase):
         for name, value in self.saved.items():
             setattr(state, name, value)
 
-    @patch("ghc_api.token_usage_reporter.start_token_usage_reporter")
-    @patch("ghc_api.token_manager.get_github_token", return_value="github-token")
-    @patch("ghc_api.lib.upstream.log_upstream_error")
-    @patch("ghc_api.lib.upstream.requests.get")
+    @patch("ghc_api.analytics.token_usage.start_token_usage_reporter")
+    @patch("ghc_api.copilot.token_manager.get_github_token", return_value="github-token")
+    @patch("ghc_api.copilot.upstream.log_upstream_error")
+    @patch("ghc_api.copilot.upstream.requests.get")
     def test_startup_survives_github_502(
         self, get, log_upstream_error, _get_github_token, start_reporter
     ):
@@ -306,7 +306,7 @@ class TokenManagerRouteTests(unittest.TestCase):
         self.app.config.update(TESTING=True)
         self.client = self.app.test_client()
 
-    @patch("ghc_api.routes.dashboard.get_token_usage_overview")
+    @patch("ghc_api.web.routes.get_token_usage_overview")
     def test_token_usage_defaults_to_last_week(self, overview):
         overview.return_value = {"machines": [], "rows": []}
         response = self.client.get("/api/config-manager/token-usage")
@@ -324,7 +324,7 @@ class TokenManagerRouteTests(unittest.TestCase):
             }
         try:
             with tempfile.TemporaryDirectory() as directory, patch(
-                "ghc_api.token_manager.get_config_dir", return_value=directory
+                "ghc_api.copilot.token_manager.get_config_dir", return_value=directory
             ):
                 response = self.client.get("/api/config-manager/token-status")
             self.assertEqual(response.status_code, 200)

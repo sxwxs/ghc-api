@@ -24,6 +24,7 @@ the in-string flag carried explicitly.
 
 import re
 
+
 # Orders of magnitude above any real request (tool JSON Schemas nest a dozen
 # levels at most) and comfortably under every recursive consumer above.
 MAX_JSON_NESTING_DEPTH = 100

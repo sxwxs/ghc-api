@@ -9,8 +9,8 @@ import subprocess
 import pytest
 
 from ghc_api.app import create_app
-from ghc_api.request_file_stats import _extract_index_row, _new_quality
-from ghc_api.request_perf import build_performance_cube
+from ghc_api.analytics.request_stats import _extract_index_row, _new_quality
+from ghc_api.analytics.request_perf import build_performance_cube
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js is required for dashboard UI checks")
@@ -40,8 +40,8 @@ def test_performance_ui_and_math():
     }
     payload = {
         "html": response.get_data(as_text=True), "result": result,
-        "math": (root / "ghc_api/static/request_perf_math.js").read_text(encoding="utf-8"),
-        "script": (root / "ghc_api/static/request_perf.js").read_text(encoding="utf-8"),
+        "math": (root / "ghc_api/web/static/request_perf_math.js").read_text(encoding="utf-8"),
+        "script": (root / "ghc_api/web/static/request_perf.js").read_text(encoding="utf-8"),
     }
     execution = subprocess.run(
         ["node", str(root / "tests/fixtures/request_perf_ui.js")],

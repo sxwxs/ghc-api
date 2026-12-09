@@ -9,8 +9,8 @@ from unittest import mock
 
 import pytest
 
-from ghc_api import request_file_stats as stats
-from ghc_api import request_perf as perf
+from ghc_api.analytics import request_stats as stats
+from ghc_api.analytics import request_perf as perf
 
 
 DAY = "2026-07-14.jl"

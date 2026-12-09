@@ -16,7 +16,8 @@ from uuid import UUID
 
 import requests
 
-from ...lib.http import passthrough_headers
+from ..http import passthrough_headers
+
 
 API_BASE_URL = "https://api.anysearch.com"
 SEARCH_PATH = "/v1/search"

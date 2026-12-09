@@ -1,10 +1,7 @@
 import unittest
 
 import ghc_api.state
-from ghc_api.routes.anthropic import (
-    apply_effort_policy,
-    translate_thinking_enabled_to_adaptive,
-)
+from ghc_api.llm.routes.messages import apply_effort_policy, translate_thinking_enabled_to_adaptive
 
 
 FAKE_MODELS = {"data": [

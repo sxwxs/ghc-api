@@ -8,9 +8,9 @@ import requests
 
 from ghc_api.search.anysearch import client as anysearch
 from ghc_api.app import create_app, PROTECTED_PATHS
-from ghc_api.auth import AuthResult, extract_token
-from ghc_api.cache import cache
-from ghc_api.counters import counters
+from ghc_api.auth.registry import AuthResult, extract_token
+from ghc_api.storage.cache import cache
+from ghc_api.analytics.counters import counters
 from ghc_api.state import state
 
 

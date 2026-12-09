@@ -6,11 +6,12 @@ import pytest
 import requests
 from flask import Flask
 
-from ghc_api.lib import upstream as upstream_lib
-from ghc_api.cache import RequestCache
-from ghc_api import anthropic_web_search_fallback as web_search_fallback
-from ghc_api.paths import messages_via_chat
-from ghc_api.routes import anthropic
+from support import request_cache_modules
+from ghc_api.copilot import upstream as upstream_lib
+from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.common import messages_recovery as web_search_fallback
+from ghc_api.llm.paths.messages_via_chat import handler as messages_via_chat
+from ghc_api.llm.routes import messages as anthropic
 from ghc_api.state import state
 
 
@@ -26,8 +27,8 @@ def upstream_response(status, body):
 @pytest.fixture
 def translated(monkeypatch):
     cache = RequestCache()
-    monkeypatch.setattr(messages_via_chat, "cache", cache)
-    monkeypatch.setattr(messages_via_chat.handler, "cache_target", lambda: cache)
+    for module in request_cache_modules():
+        monkeypatch.setattr(module, "cache", cache)
     monkeypatch.setattr(upstream_lib, "get_copilot_headers", lambda *_: {})
     monkeypatch.setattr(upstream_lib, "get_copilot_base_url", lambda: "https://example.invalid")
     monkeypatch.setattr(messages_via_chat, "log_error_request", lambda *args: None)
@@ -194,7 +195,7 @@ def test_fallback_error_is_reported_and_retry_payload_is_recorded(translated, mo
     # Invoke the streaming helper directly so the monkeypatched translator is
     # only used by the search fallback.
     with app.test_request_context("/v1/messages", method="POST"):
-        response = anthropic.stream_anthropic_messages(
+        response = messages_via_chat.stream_messages_via_chat(
             {"model": "gemini-4-neon", "messages": [], "stream": True}, {}, "retry-id",
             {"model": "gemini-4-neon"}, 1, time.time(), "gemini-4-neon", "gemini-4-neon",
         )
@@ -203,7 +204,7 @@ def test_fallback_error_is_reported_and_retry_payload_is_recorded(translated, mo
     record = cache.get_record("retry-id")
     assert record["status_code"] == 429
     assert record["request_body"] == new_payload
-    assert record["request_size"] == len(anthropic._translated_chat_body(new_payload))
+    assert record["request_size"] == len(messages_via_chat._translated_chat_body(new_payload))
 
 
 @pytest.mark.parametrize("body, message", [
@@ -364,6 +365,6 @@ def test_interrupted_stream_records_error_after_partial_output(translated, monke
 
 def test_translated_chat_body_escapes_only_lone_surrogates():
     payload = {"messages": [{"role": "user", "content": "中文 cut \ud83d"}]}
-    raw = anthropic._translated_chat_body(payload)
+    raw = messages_via_chat._translated_chat_body(payload)
     assert "中文 cut ".encode("utf-8") + b'\\ud83d"' in raw
     assert json.loads(raw) == payload

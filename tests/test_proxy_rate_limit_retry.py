@@ -14,13 +14,13 @@ import requests
 import yaml
 
 from ghc_api.app import create_app
-from ghc_api.cache import cache
-from ghc_api.counters import counters
-from ghc_api.proxy import ProxyRequestError
+from ghc_api.storage.cache import cache
+from ghc_api.analytics.counters import counters
+from ghc_api.proxy.client import ProxyRequestError
 from ghc_api.proxy.affinity import ProxyAffinityStore
 from ghc_api.proxy.client import ProxyRuntime, retry_after_seconds
 from ghc_api.proxy.config import ProxyConfigError, ProxyRegistry, parse_proxy_config
-from ghc_api.routes import proxy as proxy_routes
+from ghc_api.proxy import routes as proxy_routes
 from ghc_api.state import state
 
 

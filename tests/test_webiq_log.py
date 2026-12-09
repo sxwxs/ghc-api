@@ -24,9 +24,9 @@ import unittest
 from unittest import mock
 
 from ghc_api.app import create_app
-from ghc_api.auth import REDACTED_HEADERS, redact_auth_headers
-from ghc_api.cache import cache
-from ghc_api.counters import counters
+from ghc_api.auth.request_info import REDACTED_HEADERS, redact_auth_headers
+from ghc_api.storage.cache import cache
+from ghc_api.analytics.counters import counters
 from ghc_api.search.webiq import routes as webiq_routes
 from ghc_api.search.webiq.routes import REQUEST_LIST_MODEL, SEARCH_PATH
 from ghc_api.state import state
@@ -84,7 +84,7 @@ class FileLoggingTest(IsolatedConfigDirTest):
         self.assertEqual(read_log_lines(), [])
 
     def test_disk_failure_does_not_break_the_search(self):
-        with mock.patch("ghc_api.file_logging.open", side_effect=OSError("disk full")):
+        with mock.patch("ghc_api.storage.file_logging.open", side_effect=OSError("disk full")):
             record_search_to_file({"id": "a", "query": "one"})  # must not raise
 
     def test_non_serializable_values_do_not_lose_the_record(self):

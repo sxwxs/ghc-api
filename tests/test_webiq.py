@@ -8,20 +8,19 @@ from ghc_api.state import state
 from ghc_api.search.webiq.client import (
     API_BASE_URL,
     API_PATHS,
-    DROPPED_RESPONSE_HEADERS,
     ENDPOINT,
     MCP_PATH,
     WEB_PATH,
     WebIQError,
     endpoint_for,
     mcp_request,
-    passthrough_headers,
     pop_legacy_option,
     result_count,
     search,
     timeout_for,
     tool_definition,
 )
+from ghc_api.search.http import DROPPED_RESPONSE_HEADERS, passthrough_headers
 
 
 def make_settings(**overrides):
@@ -489,7 +488,7 @@ class LegacyRouteRejectionTest(unittest.TestCase):
     def setUp(self):
         self.client = create_app().test_client()
 
-    @patch("ghc_api.lib.upstream.ensure_copilot_token")
+    @patch("ghc_api.copilot.upstream.ensure_copilot_token")
     def test_chat_completions_rejects_legacy_option(self, _token):
         res = self.client.post("/v1/chat/completions", json={
             "model": "gpt-4o",
@@ -500,7 +499,7 @@ class LegacyRouteRejectionTest(unittest.TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertEqual(res.get_json()["error"]["code"], "webiq_search_options_removed")
 
-    @patch("ghc_api.lib.upstream.ensure_copilot_token")
+    @patch("ghc_api.copilot.upstream.ensure_copilot_token")
     def test_responses_rejects_legacy_option(self, _token):
         res = self.client.post("/v1/responses", json={
             "model": "gpt-4o",

@@ -15,28 +15,29 @@ import sys
 import tempfile
 import threading
 import traceback
+
 import yaml
 
 from . import __version__, settings
-from .search.anysearch import client as anysearch
-from .search.webiq import client as webiq
-from .lib.upstream import resolve_ghe_endpoints
+from .agent.config_sync import print_sync_diff_status
 from .app import create_app, initialize_app
-from .config import (
+from .copilot.models import (
     chat_completions_model_support,
     model_mappings,
+    print_available_models,
+    print_model_mappings,
 )
-from .config_sync import print_sync_diff_status
-from .generate_config import generate_config_file, open_config_in_editor
-from .request_log import request_log
-from .state import state
-from .token_manager import (
+from .copilot.token_manager import (
     authenticate_github_device_flow,
     delete_github_token_file,
-    get_config_dir,
     save_github_token_to_file,
 )
-from .utils import print_available_models, print_model_mappings
+from .copilot.upstream import resolve_ghe_endpoints
+from .search.anysearch import client as anysearch
+from .search.webiq import client as webiq
+from .settings import generate_config_file, get_config_dir, open_config_in_editor
+from .state import state
+from .storage.request_log import request_log
 
 
 def load_config(config_path: str) -> dict:
@@ -209,10 +210,10 @@ def main():
             else:
                 print(f"WARNING: {warning}")
 
-        from .cache import cache as _request_cache
+        from .storage.cache import cache as _request_cache
         _request_cache.max_entries = state.cache_max_entries
 
-        from .perf_stats import perf_stats as _perf_stats
+        from .analytics.live_stats import perf_stats as _perf_stats
         _perf_stats.set_capacity(state.perf_sample_capacity)
 
         print(f"Loaded configuration from: {config_path}")
@@ -310,7 +311,7 @@ def _print_banner(message: str) -> None:
 
 
 def _restore_recent_requests() -> None:
-    from .cache import cache as request_cache
+    from .storage.cache import cache as request_cache
     try:
         restored = request_cache.restore(request_log.recent_entries(request_cache.max_entries))
     except Exception as exc:  # pragma: no cover - defensive

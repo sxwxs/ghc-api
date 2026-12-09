@@ -50,7 +50,7 @@ Defaults follow the same path resolution as `TokenUsageReporter`:
 
 - Old request lines that pre-date cache-field tracking simply contribute
   zeros to the cache columns — there's no way to reconstruct what isn't on
-  disk. New entries (post-fix) and lines from `ghc_api.cache` after the
+  disk. New entries (post-fix) and lines from `ghc_api.storage.cache` after the
   cache fields were added will rebuild accurately.
 - The script only knows about request files on the local machine. Other
   machines' `token_usage.jl` files in the OneDrive `agents/` tree are

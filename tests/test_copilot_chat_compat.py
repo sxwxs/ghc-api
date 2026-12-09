@@ -11,25 +11,34 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
-from ghc_api.lib import upstream as upstream_lib
+from support import isolated_request_cache
+from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.app import create_app
-from ghc_api.cache import RequestCache
-from ghc_api.gemini_responses_bridge import responses_to_chat_payload
-from ghc_api.copilot_chat_compat import (
+from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.paths.responses_via_chat.bridge import responses_to_chat_payload
+from ghc_api.copilot.chat_conventions import (
     add_cache_breakpoints,
     build_chat_reasoning_signature,
     chat_reasoning_opaque,
     interaction_headers,
     is_chat_reasoning_for,
 )
-from ghc_api.reasoning_carrier import build_reasoning_carrier, strip_reasoning_carriers_from_messages_payload
-from ghc_api.paths import messages_via_chat as messages_via_chat_module
-from ghc_api.routes import anthropic as anthropic_module
-from ghc_api.routes import openai as openai_module
-from ghc_api.sse import base as base_module
+from ghc_api.llm.common.reasoning_carrier import (
+    build_reasoning_carrier,
+    strip_reasoning_carriers_from_messages_payload,
+)
+from ghc_api.llm.paths.messages_via_chat import handler as messages_via_chat_module
+from ghc_api.llm.routes import messages as anthropic_module
+from ghc_api.llm.common import sse as base_module
 from ghc_api.state import state
-from ghc_api.streaming import AnthropicStreamState, translate_chunk_to_anthropic_events
-from ghc_api.translator import translate_anthropic_to_openai, translate_openai_to_anthropic
+from ghc_api.llm.paths.messages_via_chat.bridge import (
+    AnthropicStreamState,
+    translate_chunk_to_anthropic_events,
+)
+from ghc_api.llm.paths.messages_via_chat.bridge import (
+    translate_anthropic_to_openai,
+    translate_openai_to_anthropic,
+)
 
 MODEL = "gemini-4-neon"
 MARK = {"copilot_cache_control": {"type": "ephemeral"}}
@@ -98,9 +107,9 @@ class InteractionHeadersTest(unittest.TestCase):
         prompt = {"role": "user", "content": "first"}
         result = {"type": "tool_result", "tool_use_id": "call_1", "content": "ok"}
         payload = {"messages": [prompt, {"role": "user", "content": [result]}]}
-        self.assertEqual(anthropic_module._count_user_turns(payload), 1)
+        self.assertEqual(messages_via_chat_module._count_user_turns(payload), 1)
         payload["messages"][-1]["content"].append({"type": "text", "text": "next"})
-        self.assertEqual(anthropic_module._count_user_turns(payload), 2)
+        self.assertEqual(messages_via_chat_module._count_user_turns(payload), 2)
 
 
 class ReasoningCarrierTest(unittest.TestCase):
@@ -292,10 +301,7 @@ class RouteTest(unittest.TestCase):
         }.items():
             self.stack.enter_context(mock.patch.object(state, field, value, create=True))
         cache = RequestCache()
-        for module in (anthropic_module, messages_via_chat_module, openai_module, base_module):
-            if hasattr(module, 'handler'):
-                self.stack.enter_context(mock.patch.object(module.handler, 'cache_target', return_value=cache))
-            self.stack.enter_context(mock.patch.object(module, "cache", cache))
+        self.stack.enter_context(isolated_request_cache(cache))
         self.stack.enter_context(mock.patch.object(upstream_lib, "ensure_copilot_token"))
         self.stack.enter_context(mock.patch.object(upstream_lib, "get_copilot_base_url", return_value="https://copilot.invalid"))
         self.stack.enter_context(mock.patch.object(upstream_lib, "get_copilot_headers", side_effect=lambda *a, **k: {"X-Request-Id": "req-1"}))

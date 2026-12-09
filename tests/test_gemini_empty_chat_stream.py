@@ -4,11 +4,10 @@ from unittest import mock
 import pytest
 import requests
 
-from ghc_api.lib import upstream as upstream_lib
+from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.app import create_app
-from ghc_api.cache import RequestCache
-from ghc_api.paths import chat_direct
-from ghc_api.routes import openai
+from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.paths.chat_direct import handler as chat_direct
 from ghc_api.state import state
 
 
@@ -59,7 +58,7 @@ def stream(monkeypatch):
         payload = {"model": model, "messages": [{"role": "user", "content": "Hi"}], "stream": True}
         with app.test_request_context("/v1/chat/completions"):
             with mock.patch.object(upstream_lib, "post", side_effect=responses) as post:
-                response = openai.stream_chat_completions(
+                response = chat_direct.stream_chat_completions(
                     payload, {}, "test-request", "{}", 2, 0, model, model,
                 )
                 body = "".join(response.response)
@@ -148,7 +147,7 @@ def test_malformed_data_prevents_replay(stream):
 
 
 def test_invalid_delta_is_not_treated_as_an_empty_chunk():
-    assert not openai._is_empty_gemini_chat_chunk(chunk([]))
+    assert not chat_direct._is_empty_gemini_chat_chunk(chunk([]))
 
 
 def test_non_gemini_stream_is_unchanged(stream):

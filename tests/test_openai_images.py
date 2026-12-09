@@ -8,10 +8,10 @@ import pytest
 import requests
 from werkzeug.datastructures import MultiDict
 
-from ghc_api.api_helpers import apply_configured_chat_completions_support
+from ghc_api.copilot.models import apply_configured_chat_completions_support
 from ghc_api.app import PROTECTED_PATHS, create_app
-from ghc_api.config import chat_completions_model_support
-from ghc_api.routes.images import MAX_IMAGE_REQUEST_BYTES
+from ghc_api.copilot.models import chat_completions_model_support
+from ghc_api.llm.routes.images import MAX_IMAGE_REQUEST_BYTES
 from ghc_api.state import state
 
 MODEL = "gpt-image-2.5-flare"
@@ -44,10 +44,10 @@ def upstream(body=RESULT, status=200, content_type="application/json"):
 def api(monkeypatch):
     monkeypatch.setattr(state, "models", CATALOG)
     monkeypatch.setattr(state, "enable_auth", False)
-    with mock.patch("ghc_api.routes.images.ensure_copilot_token"), \
-         mock.patch("ghc_api.routes.images.get_copilot_headers", side_effect=lambda: {"Content-Type": "application/json"}), \
-         mock.patch("ghc_api.routes.images.cache") as cache, \
-         mock.patch("ghc_api.routes.images.requests.post") as post:
+    with mock.patch("ghc_api.copilot.upstream.ensure_copilot_token"), \
+         mock.patch("ghc_api.copilot.upstream.get_copilot_headers", side_effect=lambda: {"Content-Type": "application/json"}), \
+         mock.patch("ghc_api.llm.routes.images.cache") as cache, \
+         mock.patch("ghc_api.copilot.upstream.post") as post:
         post.return_value = upstream()
         yield create_app().test_client(), post, cache
 
@@ -121,7 +121,7 @@ def test_json_edits_pass_through_and_log_data_urls_verbatim(api):
 
 def test_model_mapping_and_advertised_bare_endpoint(api):
     client, post, _ = api
-    with mock.patch("ghc_api.routes.images.translate_model_name", return_value="image-bare"):
+    with mock.patch("ghc_api.llm.routes.images.translate_model_name", return_value="image-bare"):
         response = client.post(PATHS[0], json=BODY)
     assert response.status_code == 200
     assert post.call_args.args[0].endswith("/images/generations")
@@ -230,7 +230,7 @@ def test_approved_user_is_attributed_to_request(api, monkeypatch):
 def test_catalog_fetch_failure_is_502(api, monkeypatch):
     client, post, _ = api
     monkeypatch.setattr(state, "models", None)
-    with mock.patch("ghc_api.routes.images.fetch_models", return_value=False):
+    with mock.patch("ghc_api.llm.routes.images.fetch_models", return_value=False):
         response = client.post(PATHS[0], json=BODY)
     assert response.status_code == 502
     post.assert_not_called()
@@ -238,7 +238,7 @@ def test_catalog_fetch_failure_is_502(api, monkeypatch):
 
 def test_preflight_upstream_failure_is_502(api):
     client, post, _ = api
-    with mock.patch("ghc_api.routes.images.ensure_copilot_token", side_effect=RuntimeError("token unavailable")):
+    with mock.patch("ghc_api.copilot.upstream.ensure_copilot_token", side_effect=RuntimeError("token unavailable")):
         response = client.post(PATHS[0], json=BODY)
     assert response.status_code == 502
     assert response.get_json()["error"]["code"] == "upstream_auth_unavailable"
@@ -266,8 +266,8 @@ def test_non_chat_models_are_not_given_chat_compatibility(monkeypatch):
 @pytest.mark.parametrize("path", ["/v1/chat/completions", "/chat/completions", "/v1/messages", "/v1/responses"])
 def test_image_model_is_rejected_by_text_apis(api, path):
     client, post, _ = api
-    with mock.patch("ghc_api.lib.upstream.ensure_copilot_token"), \
-         mock.patch("ghc_api.lib.upstream.ensure_copilot_token"):
+    with mock.patch("ghc_api.copilot.upstream.ensure_copilot_token"), \
+         mock.patch("ghc_api.copilot.upstream.ensure_copilot_token"):
         response = client.post(path, json={"model": MODEL, "messages": [{"role": "user", "content": "draw"}]})
     assert response.status_code == 400
     post.assert_not_called()

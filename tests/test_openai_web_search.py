@@ -1,6 +1,8 @@
 import unittest
 
-from ghc_api.routes.openai import _filter_responses_web_search_tools
+from ghc_api.llm.common.responses_payload import (
+    filter_responses_web_search_tools as _filter_responses_web_search_tools,
+)
 
 
 class ResponsesWebSearchToolTest(unittest.TestCase):

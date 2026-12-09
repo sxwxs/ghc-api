@@ -46,10 +46,10 @@ class OpenAIEmbeddingsTests(unittest.TestCase):
         state.models = self.saved_models
         state.max_connection_retries = self.saved_retries
 
-    @mock.patch("ghc_api.routes.openai.cache.add_request")
-    @mock.patch("ghc_api.lib.upstream.post")
-    @mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={})
-    @mock.patch("ghc_api.lib.upstream.ensure_copilot_token")
+    @mock.patch("ghc_api.storage.cache.cache.add_request")
+    @mock.patch("ghc_api.copilot.upstream.post")
+    @mock.patch("ghc_api.copilot.upstream.get_copilot_headers", return_value={})
+    @mock.patch("ghc_api.copilot.upstream.ensure_copilot_token")
     def test_string_input_is_normalized_and_response_is_openai_compatible(
         self, _ensure_token, _headers, post, add_request
     ):
@@ -81,8 +81,8 @@ class OpenAIEmbeddingsTests(unittest.TestCase):
         self.assertEqual(cached["input_tokens"], 1)
         self.assertEqual(cached["output_tokens"], 0)
 
-    @mock.patch("ghc_api.lib.upstream.post")
-    @mock.patch("ghc_api.lib.upstream.ensure_copilot_token")
+    @mock.patch("ghc_api.copilot.upstream.post")
+    @mock.patch("ghc_api.copilot.upstream.ensure_copilot_token")
     def test_rejects_non_embedding_model(self, _ensure_token, post):
         response = self.client.post("/embeddings", json={
             "model": "gpt-chat",
@@ -93,9 +93,9 @@ class OpenAIEmbeddingsTests(unittest.TestCase):
         self.assertEqual(response.get_json()["error"]["code"], "unsupported_model")
         post.assert_not_called()
 
-    @mock.patch("ghc_api.lib.upstream.post")
-    @mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={})
-    @mock.patch("ghc_api.lib.upstream.ensure_copilot_token")
+    @mock.patch("ghc_api.copilot.upstream.post")
+    @mock.patch("ghc_api.copilot.upstream.get_copilot_headers", return_value={})
+    @mock.patch("ghc_api.copilot.upstream.ensure_copilot_token")
     def test_successful_non_json_response_is_passed_through_unchanged(
         self, _ensure_token, _headers, post
     ):
@@ -114,9 +114,9 @@ class OpenAIEmbeddingsTests(unittest.TestCase):
         self.assertEqual(response.get_data(), b"upstream-body")
         self.assertEqual(response.content_type, "text/plain; charset=utf-8")
 
-    @mock.patch("ghc_api.lib.upstream.post")
-    @mock.patch("ghc_api.lib.upstream.get_copilot_headers", return_value={})
-    @mock.patch("ghc_api.lib.upstream.ensure_copilot_token")
+    @mock.patch("ghc_api.copilot.upstream.post")
+    @mock.patch("ghc_api.copilot.upstream.get_copilot_headers", return_value={})
+    @mock.patch("ghc_api.copilot.upstream.ensure_copilot_token")
     def test_flat_token_array_is_wrapped_as_one_input(self, _ensure_token, _headers, post):
         post.return_value = FakeResponse({
             "data": [{"embedding": [0.1], "index": 0}],

@@ -8,13 +8,16 @@ from unittest import mock
 
 from flask import Response
 
-from ghc_api.lib import upstream as upstream_lib
+from support import isolated_request_cache
+from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.app import create_app
-from ghc_api.cache import RequestCache
-from ghc_api.reasoning_carrier import build_reasoning_carrier
-from ghc_api.paths import messages_via_responses as messages_via_responses_module
-from ghc_api.routes import anthropic as anthropic_module
-from ghc_api.sse import base as sse_base_module
+from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.common.reasoning_carrier import build_reasoning_carrier
+from ghc_api.llm.paths.messages_via_responses import handler as messages_via_responses_module
+import requests
+
+from ghc_api.llm.routes import messages as anthropic_module
+from ghc_api.llm.common import sse as sse_base_module
 
 
 class _FakeResponse:
@@ -428,9 +431,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         state.enable_responses_early_failure_retry = True
 
         self._patches = [
-            mock.patch.object(anthropic_module, "cache", self.cache),
-            mock.patch.object(messages_via_responses_module, "cache", self.cache),
-            mock.patch.object(sse_base_module, "cache", self.cache),
+            isolated_request_cache(self.cache),
             mock.patch.object(upstream_lib, "ensure_copilot_token"),
             mock.patch.object(
                 anthropic_module, "translate_model_name", side_effect=lambda value: value
@@ -965,7 +966,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             }
 
         posts = [
-            anthropic_module.requests.exceptions.ConnectionError("transport reset"),
+            requests.exceptions.ConnectionError("transport reset"),
             second,
         ]
         with mock.patch.object(
@@ -1011,7 +1012,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         def slow_then_fail(*args, **kwargs):
             if post.call_count == 1:
                 time.sleep(0.15)
-                raise anthropic_module.requests.exceptions.ConnectionError(
+                raise requests.exceptions.ConnectionError(
                     "transport reset"
                 )
             return second
@@ -1085,7 +1086,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             attempts.append(kwargs)
             if len(attempts) == 1:
                 threading.Event().wait(0.05)
-                raise anthropic_module.requests.exceptions.ConnectionError(
+                raise requests.exceptions.ConnectionError(
                     "first attempt failed"
                 )
             return upstream
@@ -1343,7 +1344,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
 
     def test_stream_timeout_emits_safe_anthropic_error_and_marks_cache_error(self):
         upstream = _RaisingStreamResponse(
-            anthropic_module.requests.exceptions.ReadTimeout("PRIVATE-UPSTREAM-DETAIL")
+            requests.exceptions.ReadTimeout("PRIVATE-UPSTREAM-DETAIL")
         )
         with mock.patch.object(upstream_lib, "post", return_value=upstream):
             response = self.client.post(

@@ -2,7 +2,8 @@
 
 from typing import Any, Dict
 
-from ...lib.audit_log import append_daily_jsonl, daily_log_dir, format_jsonl_line  # noqa: F401
+from ..audit_log import append_daily_jsonl, daily_log_dir
+
 
 STATE_COMPLETED = "completed"
 STATE_ERROR = "error"

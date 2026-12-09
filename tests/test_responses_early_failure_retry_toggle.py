@@ -7,12 +7,11 @@ When both retry and encrypted-content recovery are off, the upstream
 import unittest
 from unittest import mock
 
-from ghc_api.lib import upstream as upstream_lib
+from ghc_api.copilot import upstream as upstream_lib
 import ghc_api.state
 from ghc_api.app import create_app
-from ghc_api.paths import responses_direct as responses_direct_path
-from ghc_api.routes import openai as openai_routes
-from ghc_api.sse import RetryingResponsesResponse
+from ghc_api.llm.paths.responses_direct import handler as responses_direct_path
+from ghc_api.llm.common.responses_recovery import RetryingResponsesResponse
 
 
 class _FakeUpstreamResponse:

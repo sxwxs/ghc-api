@@ -1,6 +1,6 @@
 import unittest
 
-from ghc_api.routes.anthropic import filter_payload_for_copilot
+from ghc_api.llm.paths.messages_direct.handler import filter_payload_for_copilot
 
 
 class AnthropicPayloadFilterTest(unittest.TestCase):
