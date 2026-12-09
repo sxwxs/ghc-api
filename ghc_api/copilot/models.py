@@ -135,36 +135,6 @@ def is_configured_chat_completions_support_added(models: Dict, model_id: str) ->
     return model_id in _configured_chat_completions_support_by_models_id.get(id(models), set())
 
 
-def count_tokens(text: str, model: str = "gpt-4") -> int:
-    """Count tokens in text using tiktoken"""
-    try:
-        import tiktoken
-        # Try to get the encoding for the model
-        try:
-            encoding = tiktoken.encoding_for_model(model)
-        except KeyError:
-            # Fall back to cl100k_base for unknown models
-            encoding = tiktoken.get_encoding("cl100k_base")
-        return len(encoding.encode(text))
-    except Exception:
-        # Rough estimation: 4 characters per token
-        return len(text) // 4
-
-
-def count_message_tokens(messages: List[Dict], model: str = "gpt-4") -> int:
-    """Count tokens in a list of messages"""
-    total = 0
-    for msg in messages:
-        content = msg.get("content", "")
-        if isinstance(content, str):
-            total += count_tokens(content, model)
-        elif isinstance(content, list):
-            for part in content:
-                if part.get("type") == "text":
-                    total += count_tokens(part.get("text", ""), model)
-    return total
-
-
 def advertises_anthropic_messages_api(model_id: str) -> bool:
     """Return whether model metadata advertises the native Messages endpoint."""
     if not state.models or not state.models.get("data"):

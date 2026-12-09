@@ -1,69 +1,42 @@
-"""/v1/messages/count_tokens: Copilot answers first, a local estimate covers its failures."""
+"""/v1/messages/count_tokens is answered by Copilot's own count_tokens endpoint."""
 
 from unittest import mock
 
 import pytest
 import requests
 
-from ghc_api.analytics.counters import counters
 from ghc_api.app import create_app
 from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.llm.routes import messages as messages_routes
 from ghc_api.state import state
-
-TOOL_PAYLOAD = {
-    "model": "claude-sonnet-4.6",
-    "messages": [
-        {"role": "user", "content": "list files"},
-        {"role": "assistant", "content": [
-            {"type": "tool_use", "id": "toolu_1", "name": "ls", "input": {"path": "."}},
-        ]},
-    ],
-    "tools": [{"name": "ls", "description": "List files",
-               "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}}}],
-}
 
 
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(state, "enable_auth", False)
     monkeypatch.setattr(state, "copilot_token", "copilot-token")
-    monkeypatch.setattr(state, "models", {"data": [
-        {"id": "claude-sonnet-4.6", "vendor": "Anthropic", "supported_endpoints": ["/v1/messages"]},
-        {"id": "gpt-5.6-sol", "vendor": "OpenAI", "supported_endpoints": ["/responses"]},
-    ]})
-    # tiktoken downloads its encoding on first use; a clean CI runner has no cache and
-    # tests are offline. Stub with the same len // 4 estimate count_tokens falls back to.
-    monkeypatch.setattr(messages_routes, "count_tokens", lambda text, model="gpt-4": len(text) // 4)
-    counters.reset()
     with mock.patch.object(upstream_lib, "ensure_copilot_token"):
         yield create_app().test_client()
-    counters.reset()
 
 
-def _response(status, body=None, text=None):
-    response = mock.Mock(status_code=status, text=text if text is not None else str(body))
-    if body is None:
-        response.json.side_effect = ValueError("not JSON")
-    else:
-        response.json.return_value = body
-    return response
+def _response(status, text):
+    return mock.Mock(status_code=status, text=text)
 
 
-def test_copilot_count_is_returned_and_request_matches_the_messages_path(client):
+def test_copilot_answer_is_returned_and_request_matches_the_messages_path(client):
     payload = {
         "model": "claude-sonnet-4.6",
         "system": [{"type": "text", "text": "be brief", "cache_control": {"type": "ephemeral", "scope": "x"}}],
         "messages": [{"role": "user", "content": "hi"}],
         "context_management": {"edits": []},
     }
-    with mock.patch.object(upstream_lib, "post", return_value=_response(200, {"input_tokens": 42})) as post:
+    with mock.patch.object(upstream_lib, "post", return_value=_response(200, '{"input_tokens": 42}')) as post:
         response = client.post("/v1/messages/count_tokens", json=payload)
 
     assert response.status_code == 200
     assert response.get_json() == {"input_tokens": 42}
     (url,), kwargs = post.call_args
-    assert url.endswith("/v1/messages/count_tokens")
+    assert url == f"{upstream_lib.get_copilot_base_url()}/v1/messages/count_tokens"
     assert kwargs["timeout"] == messages_routes.COUNT_TOKENS_UPSTREAM_TIMEOUT
     # Same field filter as native /v1/messages: unknown fields and cache_control.scope are dropped.
     assert "context_management" not in kwargs["json"]
@@ -71,49 +44,56 @@ def test_copilot_count_is_returned_and_request_matches_the_messages_path(client)
     assert kwargs["headers"]["X-Initiator"] == "agent"
     assert kwargs["headers"]["anthropic-version"] == "2023-06-01"
     assert "Copilot-Vision-Request" not in kwargs["headers"]
-    assert counters.snapshot()["count_tokens.upstream"] == 1
-    assert "count_tokens.local_fallback" not in counters.snapshot()
 
 
-def test_non_claude_models_and_translated_names_are_sent_to_copilot(client, monkeypatch):
+def test_translated_model_name_and_vision_header_are_sent(client, monkeypatch):
     monkeypatch.setattr(messages_routes, "translate_model_name", lambda name: "gpt-5.6-sol")
     image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
-    with mock.patch.object(upstream_lib, "post", return_value=_response(200, {"input_tokens": 86})) as post:
+    with mock.patch.object(upstream_lib, "post", return_value=_response(200, '{"input_tokens": 86}')) as post:
         response = client.post("/v1/messages/count_tokens", json={
             "model": "some-alias", "messages": [{"role": "user", "content": [image]}],
         })
 
     assert response.get_json() == {"input_tokens": 86}
-    kwargs = post.call_args.kwargs
-    assert kwargs["json"]["model"] == "gpt-5.6-sol"
-    assert kwargs["headers"]["Copilot-Vision-Request"] == "true"
+    assert post.call_args.kwargs["json"]["model"] == "gpt-5.6-sol"
+    assert post.call_args.kwargs["headers"]["Copilot-Vision-Request"] == "true"
 
 
-@pytest.mark.parametrize("upstream_result", [
-    _response(400, {"error": {"message": "model not supported for vision"}}),
-    _response(500, None, text="boom"),
-    _response(200, None, text="<html>"),
-    _response(200, {"input_tokens": "12"}),
-    requests.ConnectionError("connection reset"),
-], ids=["http-400", "http-500", "non-json", "bad-shape", "transport-error"])
-def test_copilot_failure_falls_back_to_the_local_estimate(client, upstream_result):
-    kwargs = {"side_effect": upstream_result} if isinstance(upstream_result, Exception) else {"return_value": upstream_result}
-    with mock.patch.object(upstream_lib, "post", **kwargs):
-        response = client.post("/v1/messages/count_tokens", json=TOOL_PAYLOAD)
-
-    assert response.status_code == 200, response.get_data(as_text=True)
-    # Regression (#112): the local estimate counts tool schemas and tool_use inputs. Claude adds a
-    # fixed tool-use overhead of 346 tokens before counting the schemas.
-    assert response.get_json()["input_tokens"] > 346
-    assert counters.snapshot()["count_tokens.local_fallback"] == 1
-    assert "count_tokens.upstream" not in counters.snapshot()
-
-
-def test_unknown_model_is_not_sent_to_copilot(client):
-    with mock.patch.object(upstream_lib, "post") as post:
+def test_copilot_error_is_passed_through_unchanged(client):
+    body = '{"error":{"message":"The requested model is not supported.","code":"model_not_supported"}}'
+    with mock.patch.object(upstream_lib, "post", return_value=_response(400, body)):
         response = client.post("/v1/messages/count_tokens", json={
             "model": "no-such-model", "messages": [{"role": "user", "content": "hi"}],
         })
 
-    assert response.get_json() == {"input_tokens": 1}
+    assert response.status_code == 400
+    assert response.get_data(as_text=True) == body
+    assert response.mimetype == "application/json"
+
+
+@pytest.mark.parametrize("target, failure", [
+    ("post", requests.ConnectionError("connection reset")),
+    ("ensure_copilot_token", RuntimeError("Failed to get Copilot token: HTTP 401.")),
+], ids=["transport", "token-refresh"])
+def test_unreachable_copilot_is_an_anthropic_502(client, target, failure):
+    with mock.patch.object(upstream_lib, target, side_effect=failure):
+        response = client.post("/v1/messages/count_tokens", json={
+            "model": "gpt-5.6-sol", "messages": [{"role": "user", "content": "hi"}],
+        })
+
+    assert response.status_code == 502
+    error = response.get_json()
+    assert error["type"] == "error"
+    assert error["error"]["type"] == "api_error"
+    assert str(failure) in error["error"]["message"]
+    assert "input_tokens" not in error
+
+
+@pytest.mark.parametrize("data", ["not json", "[]"])
+def test_body_that_is_not_a_json_object_is_rejected_without_calling_copilot(client, data):
+    with mock.patch.object(upstream_lib, "post") as post:
+        response = client.post("/v1/messages/count_tokens", data=data, content_type="application/json")
+
+    assert response.status_code == 400
+    assert response.get_json()["type"] == "error"
     post.assert_not_called()
