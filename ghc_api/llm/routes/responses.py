@@ -13,17 +13,18 @@ from ...auth.request_info import current_user_id, get_client_ip, redact_auth_hea
 from ...copilot import upstream
 from ...copilot.models import (
     get_model_max_prompt_images,
+    model_reasoning_effort,
     supports_responses_api,
     translate_model_name,
 )
 from ...search.webiq.client import LEGACY_OPTION_MESSAGE, pop_legacy_option
 from ...state import state
+from ..common.handler import RequestContext
 from ..common.image_trim import trim_excess_responses_images
 from ..common.responses_payload import (
     filter_responses_web_search_tools as _filter_responses_web_search_tools,
     normalize_responses_tool_descriptions as _normalize_responses_tool_descriptions,
 )
-from ..paths.chat_via_responses.bridge import _model_reasoning_effort
 from ..paths.responses_direct import handler as _responses_direct_path
 from ..paths.responses_via_chat import (
     bridge as via_chat_bridge,
@@ -95,7 +96,7 @@ def responses():
 
         reasoning = payload.get("reasoning")
         if isinstance(reasoning, dict) and "effort" in reasoning:
-            reasoning["effort"] = _model_reasoning_effort(translated_model, reasoning["effort"])
+            reasoning["effort"] = model_reasoning_effort(translated_model, reasoning["effort"])
 
         if getattr(state, "auto_trim_excess_prompt_images", False):
             max_prompt_images = get_model_max_prompt_images(translated_model)
@@ -126,8 +127,6 @@ def responses():
         _normalize_responses_tool_descriptions(payload)
         if path == "direct":
             _filter_responses_web_search_tools(payload, translated_model, request_id)
-
-        from ..common.handler import RequestContext
 
         ctx = RequestContext(
             request_id=request_id,

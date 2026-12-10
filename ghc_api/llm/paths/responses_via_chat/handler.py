@@ -35,7 +35,6 @@ class ResponsesViaChatHandler(ResponsesDirectHandler):
     """Serve ``/v1/responses`` for Gemini through Copilot's ``/chat/completions``."""
 
     endpoint = "/v1/responses"
-    log_prefix = "[Responses->Chat]"
 
     def handle(self, ctx: RequestContext) -> Any:
         bridge_error = bridge.validation_error(ctx.payload)

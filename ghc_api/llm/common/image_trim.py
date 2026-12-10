@@ -1,6 +1,36 @@
-"""Opt-in oldest-image trimming for models with a ``max_prompt_images`` limit."""
+"""Prompt image helpers: vision detection and opt-in oldest-image trimming
+for models with a ``max_prompt_images`` limit."""
 
 from typing import Any, Dict, List, Optional, Tuple
+
+
+def anthropic_messages_have_vision(messages: Any, include_document: bool = False) -> bool:
+    """True when Anthropic messages carry an image (or a document, if asked),
+    including inside ``tool_result`` content."""
+    if not isinstance(messages, list):
+        return False
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            block_type = block.get("type")
+            if block_type == "image" or (include_document and block_type == "document"):
+                return True
+            if block_type == "tool_result":
+                nested = block.get("content")
+                if isinstance(nested, list):
+                    for part in nested:
+                        if not isinstance(part, dict):
+                            continue
+                        part_type = part.get("type")
+                        if part_type == "image" or (include_document and part_type == "document"):
+                            return True
+    return False
 
 
 def _excess_image_placeholder(max_images: int) -> str:

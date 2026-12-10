@@ -1,6 +1,6 @@
 """Tests for Anthropic-to-OpenAI translation of tool_result blocks and tool schemas."""
 
-from ghc_api.llm.paths.messages_via_chat.handler import _anthropic_messages_have_vision
+from ghc_api.llm.common.image_trim import anthropic_messages_have_vision
 from ghc_api.llm.paths.messages_via_chat.bridge import (
     normalize_tool_parameters_schema,
     translate_anthropic_to_openai,
@@ -57,7 +57,7 @@ def test_tool_result_image_base64_translated_to_image_url():
             "image_url": {"url": "data:image/png;base64,AAAA"},
         }
     ]
-    assert _anthropic_messages_have_vision(payload["messages"]) is True
+    assert anthropic_messages_have_vision(payload["messages"]) is True
 
 
 def test_tool_result_mixed_text_and_url_image():
@@ -147,7 +147,7 @@ def test_vision_detection_handles_nested_tool_result_and_documents():
             "content": [{"type": "tool_result", "tool_use_id": "1", "content": "plain text"}],
         }
     ]
-    assert _anthropic_messages_have_vision(msgs_no_vision) is False
+    assert anthropic_messages_have_vision(msgs_no_vision) is False
 
     msgs_doc = [
         {
@@ -161,5 +161,5 @@ def test_vision_detection_handles_nested_tool_result_and_documents():
             ],
         }
     ]
-    assert _anthropic_messages_have_vision(msgs_doc, include_document=False) is False
-    assert _anthropic_messages_have_vision(msgs_doc, include_document=True) is True
+    assert anthropic_messages_have_vision(msgs_doc, include_document=False) is False
+    assert anthropic_messages_have_vision(msgs_doc, include_document=True) is True

@@ -15,8 +15,9 @@ from ghc_api.llm.paths.chat_via_responses.bridge import (
     _responses_to_chat_completion,
 )
 from ghc_api.llm.routes.chat import _should_route_chat_completions_via_responses
+from ghc_api.llm.common.handler import RequestContext
+from ghc_api.llm.paths.chat_via_responses import handler as chat_via_responses
 from ghc_api.llm.paths.chat_via_responses.handler import (
-    handle_chat_via_responses as chat_completions_via_responses,
     stream_chat_via_responses as stream_chat_completions_via_responses,
 )
 from ghc_api.llm.paths.chat_direct.handler import stream_chat_completions
@@ -434,16 +435,16 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
 
         with app.test_request_context("/v1/chat/completions"):
             with mock.patch("ghc_api.copilot.upstream.post", return_value=FakeResponse()):
-                response = chat_completions_via_responses(
-                    payload=payload,
-                    headers={},
+                response = chat_via_responses.handler.handle(RequestContext(
                     request_id="req-1",
-                    request_body="{}",
-                    request_size=2,
                     start_time=0,
                     original_model="mai-code-1-flash-internal",
                     translated_model="mai-code-1-flash-internal",
-                )
+                    payload=payload,
+                    original_request_body=None,
+                    request_headers={},
+                    extra={"upstream_headers": {}, "request_body": "{}", "request_size": 2},
+                ))
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.mimetype, "application/json")

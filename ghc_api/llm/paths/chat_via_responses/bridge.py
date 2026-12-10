@@ -10,7 +10,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from ....copilot.models import supported_reasoning_efforts
+from ....copilot.models import model_reasoning_effort
 from ...common.responses_payload import responses_usage_counts
 
 
@@ -115,15 +115,6 @@ def _chat_tool_call_to_responses_item(tool_call: Dict) -> Dict | None:
     }
 
 
-def _model_reasoning_effort(model_id: str, effort):
-    """Use low for models that cannot turn reasoning off."""
-    if effort == "none":
-        supported = supported_reasoning_efforts(model_id)
-        if "none" not in supported and "low" in supported:
-            return "low"
-    return effort
-
-
 def _chat_completions_to_responses_payload(payload: Dict) -> Dict:
     responses_payload = {
         "model": payload.get("model"),
@@ -195,7 +186,7 @@ def _chat_completions_to_responses_payload(payload: Dict) -> Dict:
         effort = reasoning.get("effort", payload.get("reasoning_effort"))
         if effort is not None:
             responses_payload["reasoning"] = {
-                **reasoning, "effort": _model_reasoning_effort(responses_payload["model"], effort),
+                **reasoning, "effort": model_reasoning_effort(responses_payload["model"], effort),
             }
 
     if payload.get("max_completion_tokens") is not None:
@@ -337,38 +328,6 @@ def _chat_completion_chunk(chunk_id: str, model: str, delta: Dict = None,
     }
     if usage is not None:
         chunk["usage"] = usage
-    return chunk
-
-
-def _normalize_stream_tool_calls(chunk: Dict, tool_index_map: Dict[int, int]) -> Dict:
-    """Normalize native Copilot chat tool-call chunks to OpenAI client expectations."""
-    for choice in chunk.get("choices", []) or []:
-        delta = choice.get("delta")
-        if not isinstance(delta, dict):
-            continue
-
-        tool_calls = delta.get("tool_calls")
-        if not isinstance(tool_calls, list):
-            continue
-
-        if "content" not in delta:
-            delta["content"] = None
-
-        for tool_call in tool_calls:
-            if not isinstance(tool_call, dict):
-                continue
-
-            upstream_index = tool_call.get("index", 0)
-            if not isinstance(upstream_index, int):
-                upstream_index = 0
-            if upstream_index not in tool_index_map:
-                tool_index_map[upstream_index] = len(tool_index_map)
-            tool_call["index"] = tool_index_map[upstream_index]
-
-            function = tool_call.get("function")
-            if isinstance(function, dict) and "name" in function and "arguments" not in function:
-                function["arguments"] = ""
-
     return chunk
 
 

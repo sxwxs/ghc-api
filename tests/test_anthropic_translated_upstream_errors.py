@@ -9,9 +9,9 @@ from flask import Flask
 from support import request_cache_modules
 from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.storage.cache import RequestCache
-from ghc_api.llm.common import messages_recovery as web_search_fallback
+from ghc_api.llm.common import messages_recovery
+from ghc_api.llm.common.handler import RequestContext
 from ghc_api.llm.paths.messages_via_chat import handler as messages_via_chat
-from ghc_api.llm.routes import messages as anthropic
 from ghc_api.state import state
 
 
@@ -40,10 +40,11 @@ def translated(monkeypatch):
 def invoke(stream):
     payload = {"model": "gemini-4-neon", "max_tokens": 8, "stream": stream,
                "messages": [{"role": "user", "content": "你好世界"}]}
-    return anthropic.handle_translated_request(
-        payload, "request-id", time.time(), "gemini-4-neon", "gemini-4-neon",
-        original_request_body=payload, request_headers={},
-    )
+    return messages_via_chat.handler.handle(RequestContext(
+        request_id="request-id", start_time=time.time(),
+        original_model="gemini-4-neon", translated_model="gemini-4-neon",
+        payload=payload, original_request_body=payload, request_headers={},
+    ))
 
 
 def test_streamed_upstream_400_is_an_anthropic_error_and_is_recorded(translated, monkeypatch):
@@ -135,9 +136,9 @@ def test_slow_error_body_emits_pings(translated, monkeypatch, fallback):
     gate = threading.Event()
     monkeypatch.setattr(state, "sse_keepalive_interval", 0.01)
     monkeypatch.setattr(state, "enable_web_search_proxy", fallback)
-    monkeypatch.setattr(web_search_fallback, "has_web_search_tool", lambda _: True)
-    monkeypatch.setattr(web_search_fallback, "is_web_search_unsupported_error", lambda status, text: status == 400)
-    monkeypatch.setattr(web_search_fallback, "apply_web_search_fallback", lambda payload, endpoint: payload)
+    monkeypatch.setattr(messages_recovery, "has_web_search_tool", lambda _: True)
+    monkeypatch.setattr(messages_recovery, "is_web_search_unsupported_error", lambda status, text: status == 400)
+    monkeypatch.setattr(messages_recovery, "apply_web_search_fallback", lambda payload, endpoint: payload)
 
     class SlowResponse(requests.Response):
         @property
@@ -182,9 +183,9 @@ def test_streamed_success_keeps_translated_events(translated, monkeypatch):
 def test_fallback_error_is_reported_and_retry_payload_is_recorded(translated, monkeypatch):
     app, cache = translated
     monkeypatch.setattr(state, "enable_web_search_proxy", True)
-    monkeypatch.setattr(web_search_fallback, "has_web_search_tool", lambda _: True)
-    monkeypatch.setattr(web_search_fallback, "is_web_search_unsupported_error", lambda status, text: status == 400)
-    monkeypatch.setattr(web_search_fallback, "apply_web_search_fallback", lambda payload, endpoint: payload)
+    monkeypatch.setattr(messages_recovery, "has_web_search_tool", lambda _: True)
+    monkeypatch.setattr(messages_recovery, "is_web_search_unsupported_error", lambda status, text: status == 400)
+    monkeypatch.setattr(messages_recovery, "apply_web_search_fallback", lambda payload, endpoint: payload)
     new_payload = {"model": "gemini-4-neon", "messages": [{"role": "user", "content": "搜索"}], "stream": True}
     monkeypatch.setattr(messages_via_chat, "translate_anthropic_to_openai", lambda _: new_payload)
     responses = iter([
@@ -284,9 +285,9 @@ def test_disconnect_waiting_for_headers_closes_late_response(translated, monkeyp
 def test_non_streaming_retry_exhaustion_returns_error(translated, monkeypatch):
     app, cache = translated
     monkeypatch.setattr(state, "enable_web_search_proxy", True)
-    monkeypatch.setattr(web_search_fallback, "has_web_search_tool", lambda _: True)
-    monkeypatch.setattr(web_search_fallback, "is_web_search_unsupported_error", lambda status, text: status == 400)
-    monkeypatch.setattr(web_search_fallback, "apply_web_search_fallback", lambda payload, endpoint: payload)
+    monkeypatch.setattr(messages_recovery, "has_web_search_tool", lambda _: True)
+    monkeypatch.setattr(messages_recovery, "is_web_search_unsupported_error", lambda status, text: status == 400)
+    monkeypatch.setattr(messages_recovery, "apply_web_search_fallback", lambda payload, endpoint: payload)
     calls = []
 
     def post(*args, **kwargs):
@@ -305,7 +306,7 @@ def test_non_streaming_retry_exhaustion_returns_error(translated, monkeypatch):
 def test_error_body_read_failure_closes_response(translated, monkeypatch):
     app, cache = translated
     monkeypatch.setattr(state, "enable_web_search_proxy", True)
-    monkeypatch.setattr(web_search_fallback, "has_web_search_tool", lambda _: True)
+    monkeypatch.setattr(messages_recovery, "has_web_search_tool", lambda _: True)
 
     class BrokenResponse:
         status_code = 400

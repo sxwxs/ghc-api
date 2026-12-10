@@ -8,8 +8,9 @@ from flask import Flask
 from support import isolated_request_cache
 from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.storage.cache import RequestCache
+from ghc_api.llm.paths.messages_direct import handler as messages_direct
 from ghc_api.llm.paths.messages_via_chat import handler as messages_via_chat
-from ghc_api.llm.routes import messages as anthropic_module
+from ghc_api.state import state
 
 
 class _FakeStreamResponse:
@@ -40,8 +41,8 @@ class DirectAnthropicPreResponseKeepaliveTest(unittest.TestCase):
         self.cache = RequestCache()
         self._patches = [
             isolated_request_cache(self.cache),
-            mock.patch.object(anthropic_module.state, "sse_keepalive_interval", 0.05),
-            mock.patch.object(anthropic_module.state, "enable_tool_call_recovery", False),
+            mock.patch.object(state, "sse_keepalive_interval", 0.05),
+            mock.patch.object(state, "enable_tool_call_recovery", False),
         ]
         for patcher in self._patches:
             patcher.start()
@@ -76,7 +77,7 @@ class DirectAnthropicPreResponseKeepaliveTest(unittest.TestCase):
 
         with mock.patch.object(upstream_lib, "post", side_effect=slow_post):
             with self.app.test_request_context("/v1/messages", method="POST"):
-                response = anthropic_module.handle_direct_anthropic_request(
+                response = messages_direct.handle_direct_anthropic_request(
                     self._payload(),
                     request_id="req-pre-header",
                     start_time=time.time(),
@@ -94,7 +95,7 @@ class DirectAnthropicPreResponseKeepaliveTest(unittest.TestCase):
     def test_fast_upstream_headers_do_not_emit_pre_response_ping(self):
         with mock.patch.object(upstream_lib, "post", return_value=self._upstream_response()):
             with self.app.test_request_context("/v1/messages", method="POST"):
-                response = anthropic_module.handle_direct_anthropic_request(
+                response = messages_direct.handle_direct_anthropic_request(
                     self._payload(),
                     request_id="req-fast-header",
                     start_time=time.time(),

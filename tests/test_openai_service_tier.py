@@ -1,3 +1,4 @@
+import inspect
 import json
 from unittest import mock
 
@@ -5,6 +6,8 @@ import pytest
 from flask import Flask, Response
 
 from ghc_api.copilot import upstream as upstream_lib
+from ghc_api.llm.paths.chat_direct import handler as chat_direct
+from ghc_api.llm.paths.chat_via_responses import handler as chat_via_responses
 from ghc_api.llm.paths.responses_direct import handler as responses_direct
 from ghc_api.llm.routes import chat as chat_route
 from ghc_api.llm.routes import responses as responses_route
@@ -69,6 +72,7 @@ def test_streaming_responses_omits_service_tier_before_post(client, monkeypatch,
         "data: test\n\n", mimetype="text/event-stream"
     )
     factory = mock.Mock(return_value=handler)
+    factory_signature = inspect.signature(responses_direct._build_responses_stream_handler)
     monkeypatch.setattr(responses_direct, "_build_responses_stream_handler", factory)
     payload = {
         "model": "test-model",
@@ -84,7 +88,8 @@ def test_streaming_responses_omits_service_tier_before_post(client, monkeypatch,
     expected = {key: value for key, value in payload.items() if key != "service_tier"}
     assert upstream_lib.post.call_args.kwargs["json"] == expected
     assert upstream_lib.post.call_args.kwargs["stream"] is True
-    assert factory.call_args.args[7] == payload
+    factory_args = factory_signature.bind(*factory.call_args.args, **factory.call_args.kwargs).arguments
+    assert factory_args["original_request_body"] == payload
 
 
 @pytest.mark.parametrize(
@@ -99,10 +104,8 @@ def test_chat_omits_service_tier_before_delegation(
         lambda model: via_responses,
     )
     forward = mock.Mock(return_value=Response("test"))
-    handler_name = (
-        "chat_completions_via_responses" if via_responses else "stream_chat_completions"
-    )
-    monkeypatch.setattr(chat_route, handler_name, forward)
+    path = chat_via_responses if via_responses else chat_direct
+    monkeypatch.setattr(path.handler, "handle", forward)
     payload = {
         "model": "test-model",
         "messages": [],
@@ -114,5 +117,6 @@ def test_chat_omits_service_tier_before_delegation(
 
     assert response.status_code == 200, response.data
     expected = {key: value for key, value in payload.items() if key != "service_tier"}
-    assert forward.call_args.args[0] == expected
-    assert forward.call_args.args[8] == payload
+    ctx = forward.call_args.args[0]
+    assert ctx.payload == expected
+    assert ctx.original_request_body == payload

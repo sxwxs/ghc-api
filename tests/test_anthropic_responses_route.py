@@ -13,10 +13,12 @@ from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.app import create_app
 from ghc_api.storage.cache import RequestCache
 from ghc_api.llm.common.reasoning_carrier import build_reasoning_carrier
+from ghc_api.llm.paths.messages_direct import handler as messages_direct
+from ghc_api.llm.paths.messages_via_chat import handler as messages_via_chat
 from ghc_api.llm.paths.messages_via_responses import handler as messages_via_responses_module
 import requests
 
-from ghc_api.llm.routes import messages as anthropic_module
+from ghc_api.llm.routes import messages as messages_route
 
 
 class _FakeResponse:
@@ -50,12 +52,6 @@ class _RaisingStreamResponse(_FakeResponse):
         yield  # pragma: no cover
 
 
-def _call_argument(call, position, keyword):
-    """Read an argument without coupling tests to positional-vs-keyword style."""
-    args, kwargs = call
-    return kwargs[keyword] if keyword in kwargs else args[position]
-
-
 class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
     def setUp(self):
         self.app = create_app()
@@ -63,17 +59,17 @@ class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
         self.client = self.app.test_client()
         self._state_values = {
             "anthropic_responses_compat_enabled": getattr(
-                anthropic_module.state, "anthropic_responses_compat_enabled", True
+                messages_route.state, "anthropic_responses_compat_enabled", True
             ),
-            "enable_auth": anthropic_module.state.enable_auth,
+            "enable_auth": messages_route.state.enable_auth,
         }
-        anthropic_module.state.anthropic_responses_compat_enabled = True
-        anthropic_module.state.enable_auth = False
+        messages_route.state.anthropic_responses_compat_enabled = True
+        messages_route.state.enable_auth = False
 
     def tearDown(self):
         self.client = None
         for name, value in self._state_values.items():
-            setattr(anthropic_module.state, name, value)
+            setattr(messages_route.state, name, value)
 
     @staticmethod
     def _response(label):
@@ -98,21 +94,21 @@ class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
             ),
             "translate_model": stack.enter_context(
                 mock.patch.object(
-                    anthropic_module,
+                    messages_route,
                     "translate_model_name",
                     return_value=translated_model,
                 )
             ),
             "supports_direct": stack.enter_context(
                 mock.patch.object(
-                    anthropic_module,
+                    messages_route,
                     "supports_direct_anthropic_api",
                     return_value=direct,
                 )
             ),
             "advertises_messages": stack.enter_context(
                 mock.patch.object(
-                    anthropic_module,
+                    messages_route,
                     "advertises_anthropic_messages_api",
                     return_value=advertises_messages,
                 )
@@ -121,7 +117,7 @@ class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
             # being implemented; it is still required to be called by the test.
             "supports_responses": stack.enter_context(
                 mock.patch.object(
-                    anthropic_module,
+                    messages_route,
                     "supports_responses_api",
                     return_value=responses,
                     create=True,
@@ -129,24 +125,17 @@ class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
             ),
             "direct": stack.enter_context(
                 mock.patch.object(
-                    anthropic_module,
-                    "handle_direct_anthropic_request",
-                    return_value=self._response("direct"),
+                    messages_direct.handler, "handle", return_value=self._response("direct"),
                 )
             ),
             "responses": stack.enter_context(
                 mock.patch.object(
-                    anthropic_module,
-                    "handle_responses_anthropic_request",
-                    return_value=self._response("responses"),
-                    create=True,
+                    messages_via_responses_module.handler, "handle", return_value=self._response("responses"),
                 )
             ),
             "fallback": stack.enter_context(
                 mock.patch.object(
-                    anthropic_module,
-                    "handle_translated_request",
-                    return_value=self._response("fallback"),
+                    messages_via_chat.handler, "handle", return_value=self._response("fallback"),
                 )
             ),
         }
@@ -196,12 +185,13 @@ class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
             response = self.client.post("/v1/messages", json=payload)
 
         self.assertEqual(response.status_code, 200)
-        forwarded = patched["direct"].call_args.args[0]
+        ctx = patched["direct"].call_args.args[0]
+        forwarded = ctx.payload
         self.assertEqual(
             forwarded["messages"][1]["content"],
             [{"type": "text", "text": "answer"}],
         )
-        cached_original = patched["direct"].call_args.args[5]
+        cached_original = ctx.original_request_body
         self.assertEqual(
             [block["type"] for block in cached_original["messages"][1]["content"]],
             ["thinking", "text"],
@@ -230,13 +220,14 @@ class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
             response = self.client.post("/v1/messages", json=payload)
 
         self.assertEqual(response.status_code, 200)
-        forwarded = patched["fallback"].call_args.args[0]
+        ctx = patched["fallback"].call_args.args[0]
+        forwarded = ctx.payload
         self.assertEqual(
             forwarded["messages"][0]["content"],
             [{"type": "text", "text": "answer"}],
         )
         self.assertNotIn("opaque-secret", json.dumps(forwarded))
-        cached_original = patched["fallback"].call_args.args[5]
+        cached_original = ctx.original_request_body
         self.assertEqual(cached_original, payload)
 
     def test_responses_branch_applies_policy_filters_without_legacy_thinking_rewrites(self):
@@ -266,22 +257,22 @@ class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
         with stack:
             filters = {
                 "system": stack.enter_context(mock.patch.object(
-                    anthropic_module,
+                    messages_route,
                     "apply_system_prompt_filters_to_payload",
                     side_effect=lambda value: value,
                 )),
                 "tool_result": stack.enter_context(mock.patch.object(
-                    anthropic_module,
+                    messages_route,
                     "apply_tool_result_suffix_filter_to_payload",
                     side_effect=lambda value: value,
                 )),
                 "thinking": stack.enter_context(mock.patch.object(
-                    anthropic_module,
+                    messages_route,
                     "translate_thinking_enabled_to_adaptive",
                     side_effect=AssertionError("Responses path rewrote thinking"),
                 )),
                 "effort": stack.enter_context(mock.patch.object(
-                    anthropic_module,
+                    messages_route,
                     "apply_effort_policy",
                     side_effect=AssertionError("Responses path filtered output_config"),
                 )),
@@ -296,15 +287,14 @@ class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.get_json(), {"path": "responses"})
             patched["responses"].assert_called_once()
-            call = patched["responses"].call_args
-            forwarded = _call_argument(call, 0, "anthropic_payload")
+            ctx = patched["responses"].call_args.args[0]
             expected = copy.deepcopy(payload)
             expected["model"] = "gpt-5.6-sol"
-            self.assertEqual(forwarded, expected)
-            self.assertEqual(_call_argument(call, 3, "original_model"), "client-model-alias")
-            self.assertEqual(_call_argument(call, 4, "translated_model"), "gpt-5.6-sol")
-            self.assertEqual(_call_argument(call, 5, "original_request_body"), payload)
-            self.assertEqual(_call_argument(call, 6, "original_request_raw"), raw)
+            self.assertEqual(ctx.payload, expected)
+            self.assertEqual(ctx.original_model, "client-model-alias")
+            self.assertEqual(ctx.translated_model, "gpt-5.6-sol")
+            self.assertEqual(ctx.original_request_body, payload)
+            self.assertEqual(ctx.original_request_raw, raw)
             filters["system"].assert_called_once()
             filters["tool_result"].assert_called_once()
             filters["thinking"].assert_not_called()
@@ -332,7 +322,7 @@ class AnthropicResponsesRouteSelectionTests(unittest.TestCase):
         patched["responses"].assert_not_called()
 
     def test_disabled_responses_compatibility_uses_legacy_fallback(self):
-        anthropic_module.state.anthropic_responses_compat_enabled = False
+        messages_route.state.anthropic_responses_compat_enabled = False
         stack, patched = self._selection_patches(direct=False, responses=True)
         with stack:
             response = self.client.post("/v1/messages", json={
@@ -408,7 +398,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         self.app.config.update(TESTING=True)
         self.client = self.app.test_client()
         self.cache = RequestCache()
-        state = anthropic_module.state
+        state = messages_route.state
         self._state_values = {
             name: getattr(state, name)
             for name in (
@@ -433,13 +423,13 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             isolated_request_cache(self.cache),
             mock.patch.object(upstream_lib, "ensure_copilot_token"),
             mock.patch.object(
-                anthropic_module, "translate_model_name", side_effect=lambda value: value
+                messages_route, "translate_model_name", side_effect=lambda value: value
             ),
             mock.patch.object(
-                anthropic_module, "supports_direct_anthropic_api", return_value=False
+                messages_route, "supports_direct_anthropic_api", return_value=False
             ),
             mock.patch.object(
-                anthropic_module,
+                messages_route,
                 "supports_responses_api",
                 return_value=True,
                 create=True,
@@ -460,7 +450,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         for patcher in reversed(self._patches):
             patcher.stop()
         for name, value in self._state_values.items():
-            setattr(anthropic_module.state, name, value)
+            setattr(messages_route.state, name, value)
         self.client = None
 
     @staticmethod
@@ -925,7 +915,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         ])
 
         with mock.patch.object(
-            anthropic_module.state, "max_connection_retries", 1
+            messages_route.state, "max_connection_retries", 1
         ), mock.patch.object(
             upstream_lib,
             "post",
@@ -964,7 +954,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             second,
         ]
         with mock.patch.object(
-            anthropic_module.state, "max_connection_retries", 1
+            messages_route.state, "max_connection_retries", 1
         ), mock.patch.object(
             upstream_lib, "get_copilot_headers", side_effect=fresh_headers
         ), mock.patch.object(
@@ -1012,11 +1002,11 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             return second
 
         with mock.patch.object(
-            anthropic_module.state, "max_connection_retries", 1
+            messages_route.state, "max_connection_retries", 1
         ), mock.patch.object(
-            anthropic_module.state, "sse_keepalive_interval", 0.05
+            messages_route.state, "sse_keepalive_interval", 0.05
         ), mock.patch.object(
-            anthropic_module.state, "responses_pre_header_grace", 0.05
+            messages_route.state, "responses_pre_header_grace", 0.05
         ), mock.patch.object(
             upstream_lib, "get_copilot_headers", side_effect=fresh_headers
         ), mock.patch.object(
@@ -1049,7 +1039,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             return upstream
 
         with mock.patch.object(
-            anthropic_module.state, "sse_keepalive_interval", 0.05
+            messages_route.state, "sse_keepalive_interval", 0.05
         ), mock.patch.object(
             upstream_lib, "post", side_effect=slow_post
         ) as post:
@@ -1086,9 +1076,9 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             return upstream
 
         with mock.patch.object(
-            anthropic_module.state, "sse_keepalive_interval", 0.01
+            messages_route.state, "sse_keepalive_interval", 0.01
         ), mock.patch.object(
-            anthropic_module.state, "max_connection_retries", 1
+            messages_route.state, "max_connection_retries", 1
         ), mock.patch.object(
             messages_via_responses_module.time, "sleep", return_value=None
         ), mock.patch.object(
@@ -1134,9 +1124,9 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
 
         started = time.monotonic()
         with mock.patch.object(
-            anthropic_module.state, "sse_keepalive_interval", 30
+            messages_route.state, "sse_keepalive_interval", 30
         ), mock.patch.object(
-            anthropic_module.state, "responses_pre_header_grace", 0.02
+            messages_route.state, "responses_pre_header_grace", 0.02
         ), mock.patch.object(
             upstream_lib, "post", side_effect=slow_post
         ):
@@ -1170,7 +1160,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             return upstream
 
         with mock.patch.object(
-            anthropic_module.state, "sse_keepalive_interval", 0.02
+            messages_route.state, "sse_keepalive_interval", 0.02
         ), mock.patch.object(
             upstream_lib, "post", side_effect=delayed_post
         ) as post:
@@ -1224,7 +1214,7 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
             return upstream
 
         with mock.patch.object(
-            anthropic_module.state, "sse_keepalive_interval", 0.02
+            messages_route.state, "sse_keepalive_interval", 0.02
         ), mock.patch.object(
             upstream_lib, "post", side_effect=delayed_post
         ):

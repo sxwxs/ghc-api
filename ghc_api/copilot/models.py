@@ -334,6 +334,16 @@ def supported_reasoning_efforts(model_id: str) -> set:
     return set(efforts) if efforts else set()
 
 
+def model_reasoning_effort(model_id: str, effort):
+    """Map ``effort`` to one the model accepts: ``none`` becomes ``low`` for
+    models that cannot turn reasoning off."""
+    if effort == "none":
+        supported = supported_reasoning_efforts(model_id)
+        if "none" not in supported and "low" in supported:
+            return "low"
+    return effort
+
+
 def _positive_int(value) -> Optional[int]:
     return value if type(value) is int and value > 0 else None
 

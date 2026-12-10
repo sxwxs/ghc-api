@@ -1,8 +1,9 @@
-"""Who sent a request: client IP, authenticated user id, and credential redaction for logs."""
+"""Who sent a request: client IP, authenticated user id, client session id,
+and credential redaction for logs."""
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 
 def get_client_ip(request) -> str:
@@ -80,3 +81,21 @@ def current_user_id() -> str:
     from flask import g
 
     return getattr(g, "user_id", "anonymous") or "anonymous"
+
+
+def claude_code_session_id(
+    request_headers: Optional[Dict[str, Any]],
+    request_body: Optional[Dict[str, Any]],
+) -> Optional[str]:
+    """Client session id: ``X-Claude-Code-Session-Id``, else Anthropic ``metadata.user_id``."""
+    if isinstance(request_headers, dict):
+        for key, value in request_headers.items():
+            if str(key).lower() == "x-claude-code-session-id" and isinstance(value, str) and value.strip():
+                return value.strip()
+    if isinstance(request_body, dict):
+        metadata = request_body.get("metadata")
+        if isinstance(metadata, dict):
+            user_id = metadata.get("user_id")
+            if isinstance(user_id, str) and user_id.strip():
+                return user_id.strip()
+    return None

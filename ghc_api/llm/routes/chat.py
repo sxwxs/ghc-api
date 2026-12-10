@@ -14,18 +14,17 @@ from ...copilot.models import (
     get_model_max_prompt_images,
     is_configured_chat_completions_support_added,
     is_non_chat_model,
+    model_reasoning_effort,
     supports_responses_api,
     translate_model_name,
 )
 from ...search.webiq.client import LEGACY_OPTION_MESSAGE, pop_legacy_option
 from ...state import state
+from ..common.handler import RequestContext
 from ..common.image_trim import trim_excess_chat_images
 from ..paths.chat_direct import handler as _chat_direct_path
-from ..paths.chat_direct.handler import _encode_compact_json, stream_chat_completions
-from ..paths.chat_via_responses.bridge import _model_reasoning_effort
-from ..paths.chat_via_responses.handler import (
-    handle_chat_via_responses as chat_completions_via_responses,
-)
+from ..paths.chat_direct.handler import encode_compact_json
+from ..paths.chat_via_responses import handler as _chat_via_responses_path
 
 
 chat_bp = Blueprint("chat", __name__)
@@ -144,30 +143,26 @@ def chat_completions():
 
         via_responses = select_path(translated_model) == "via_responses"
         if not via_responses and "reasoning_effort" in payload:
-            payload["reasoning_effort"] = _model_reasoning_effort(translated_model, payload["reasoning_effort"])
+            payload["reasoning_effort"] = model_reasoning_effort(translated_model, payload["reasoning_effort"])
 
-        request_body = _encode_compact_json(payload)
-        request_size = len(request_body)
-
-        if via_responses:
-            return chat_completions_via_responses(
-                payload, headers, request_id, request_body, request_size, start_time,
-                original_model, translated_model, original_request_body, request_headers,
-                client_ip=client_ip, user_id=user_id,
-            )
-
-        if payload.get("stream"):
-            return stream_chat_completions(
-                payload, headers, request_id, request_body, request_size, start_time,
-                original_model, translated_model, original_request_body, request_headers,
-                client_ip=client_ip, user_id=user_id,
-            )
-
-        return _chat_direct_path.handle_chat_direct(
-            payload, headers, request_id, request_body, request_size, start_time,
-            original_model, translated_model, original_request_body, request_headers,
-            client_ip=client_ip, user_id=user_id,
-        )
+        request_body = encode_compact_json(payload)
+        path_handler = (_chat_via_responses_path if via_responses else _chat_direct_path).handler
+        return path_handler.handle(RequestContext(
+            request_id=request_id,
+            start_time=start_time,
+            original_model=original_model,
+            translated_model=translated_model,
+            payload=payload,
+            original_request_body=original_request_body,
+            request_headers=request_headers,
+            client_ip=client_ip,
+            user_id=user_id,
+            extra={
+                "upstream_headers": headers,
+                "request_body": request_body,
+                "request_size": len(request_body),
+            },
+        ))
 
     except Exception as e:
         return jsonify({"error": str(e)}), 500

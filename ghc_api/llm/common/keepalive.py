@@ -17,6 +17,7 @@ import queue
 import threading
 
 from ...analytics.counters import counters
+from ...state import state
 
 
 # Yielded to the consumer when the stream has been idle for ``interval`` seconds.
@@ -136,6 +137,30 @@ def wait_result_with_keepalive(pending_result, interval):
             return pending_result.get(timeout=interval)
         except queue.Empty:
             yield KEEPALIVE
+
+
+def anthropic_ping_event() -> str:
+    return 'event: ping\ndata: {"type": "ping"}\n\n'
+
+
+def wait_anthropic_response_with_ping(pending_response, emit_initial_ping: bool = False):
+    """Return a pending upstream result; yield Anthropic ``ping`` events while it is idle."""
+    if emit_initial_ping:
+        counters.incr("ping_sent")
+        yield anthropic_ping_event()
+
+    result_iter = wait_result_with_keepalive(
+        pending_response,
+        state.sse_keepalive_interval,
+    )
+    while True:
+        try:
+            item = next(result_iter)
+        except StopIteration as stop:
+            return stop.value
+        if item is KEEPALIVE:
+            counters.incr("ping_sent")
+            yield anthropic_ping_event()
 
 
 def iter_lines_with_keepalive(response, interval):

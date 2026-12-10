@@ -22,7 +22,8 @@ from ....state import state
 from ....storage.cache import cache
 from ....storage.diagnostics import log_connection_retry, log_error_request, log_tool_result_cleanup
 from ...common.handler import PathHandler, RequestContext
-from ...common.keepalive import BackgroundResult
+from ...common.image_trim import anthropic_messages_have_vision
+from ...common.keepalive import BackgroundResult, wait_anthropic_response_with_ping
 from ...common.messages_recovery import (
     apply_web_search_fallback,
     extract_orphaned_tool_use_ids,
@@ -31,14 +32,12 @@ from ...common.messages_recovery import (
     is_web_search_unsupported_error,
     remove_orphaned_tool_results,
 )
-from ..messages_via_chat.handler import (
-    _anthropic_error_event,
-    _anthropic_messages_have_vision,
-    _parse_response_body,
-    _wait_anthropic_response_with_ping,
-)
+from ...common.sse import anthropic_error_event, parse_response_body
 from .stream import AnthropicDirectStreamHandler, AnthropicDirectStreamHandlerWithRecovery
 
+
+# Retries with a modified request (web search fallback, orphaned tool_result cleanup).
+MAX_RECOVERY_ATTEMPTS = 3
 
 COPILOT_SUPPORTED_FIELDS = {
     "model", "messages", "max_tokens", "system", "metadata",
@@ -219,7 +218,7 @@ def _stream_pending_direct_anthropic_request(
         try:
             cache.update_request_state(request_id, cache.STATE_SENDING)
 
-            max_retries = 3
+            max_retries = MAX_RECOVERY_ATTEMPTS
             for active_attempt in range(attempt, max_retries + 1):
                 if active_attempt != attempt:
                     active_filtered_payload = filter_payload_for_copilot(active_payload)
@@ -245,9 +244,9 @@ def _stream_pending_direct_anthropic_request(
                                 active_filtered_payload,
                                 stream=True,
                             )
-                            response = yield from _wait_anthropic_response_with_ping(active_pending)
+                            response = yield from wait_anthropic_response_with_ping(active_pending)
                         else:
-                            response = yield from _wait_anthropic_response_with_ping(
+                            response = yield from wait_anthropic_response_with_ping(
                                 active_pending,
                                 emit_initial_ping=True,
                             )
@@ -304,13 +303,13 @@ def _stream_pending_direct_anthropic_request(
                         translated_model,
                         user_id,
                     )
-                    yield _anthropic_error_event(last_response_body, 504)
+                    yield anthropic_error_event(last_response_body, 504)
                     return
 
                 last_response = response
                 response_text = response.text
                 log_error_request("/v1/messages", active_payload, response_text, response.status_code, client_ip)
-                last_response_body = _parse_response_body(response)
+                last_response_body = parse_response_body(response)
 
                 if (state.enable_web_search_proxy and
                         has_web_search_tool(active_payload) and
@@ -354,7 +353,7 @@ def _stream_pending_direct_anthropic_request(
                     translated_model,
                     user_id,
                 )
-                yield _anthropic_error_event(last_response_body, response.status_code)
+                yield anthropic_error_event(last_response_body, response.status_code)
                 return
 
             if cleanup_log_entry is not None and last_response is not None:
@@ -375,7 +374,7 @@ def _stream_pending_direct_anthropic_request(
                     translated_model,
                     user_id,
                 )
-                yield _anthropic_error_event(last_response_body, last_response.status_code)
+                yield anthropic_error_event(last_response_body, last_response.status_code)
                 return
 
         except GeneratorExit:
@@ -399,7 +398,7 @@ def _stream_pending_direct_anthropic_request(
                 user_id,
             )
             try:
-                yield _anthropic_error_event(response_body, 500)
+                yield anthropic_error_event(response_body, 500)
             except GeneratorExit:
                 cache.cancel_request(request_id)
                 return
@@ -421,7 +420,7 @@ def handle_direct_anthropic_request(anthropic_payload: Dict, request_id: str, st
     """Handle request using direct Anthropic API (no translation needed)."""
 
     # Check for vision content
-    enable_vision = _anthropic_messages_have_vision(anthropic_payload.get("messages", []))
+    enable_vision = anthropic_messages_have_vision(anthropic_payload.get("messages", []))
 
     # Agent/user check for X-Initiator header
     is_agent_call = any(
@@ -432,7 +431,7 @@ def handle_direct_anthropic_request(anthropic_payload: Dict, request_id: str, st
     headers = get_anthropic_headers(enable_vision)
     headers["X-Initiator"] = "agent" if is_agent_call else "user"
 
-    max_retries = 3
+    max_retries = MAX_RECOVERY_ATTEMPTS
     current_payload = anthropic_payload
     cleanup_log_entry = None
 
@@ -622,8 +621,6 @@ class MessagesDirectHandler(PathHandler):
     """Serve ``/v1/messages`` directly through Copilot's native ``/v1/messages``."""
 
     endpoint = "/v1/messages"
-    log_prefix = "[Direct Anthropic]"
-    max_recovery_attempts = 3
 
     def handle(self, ctx: RequestContext) -> Any:
         return handle_direct_anthropic_request(

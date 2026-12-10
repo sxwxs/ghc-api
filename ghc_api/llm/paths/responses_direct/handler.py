@@ -579,7 +579,6 @@ class ResponsesDirectHandler(PathHandler):
     """Serve ``/v1/responses`` natively against Copilot's ``/v1/responses``."""
 
     endpoint = "/v1/responses"
-    log_prefix = "[Responses API]"
 
     def handle(self, ctx: RequestContext) -> Any:
         return handle_responses_request(

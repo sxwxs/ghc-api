@@ -22,7 +22,6 @@ from ....storage.cache import cache
 from ....storage.diagnostics import log_error_request
 from ...common.handler import PathHandler, PreparedRequest, RequestContext
 from ...common.keepalive import KEEPALIVE, iter_lines_with_keepalive
-from ..chat_via_responses.bridge import _normalize_stream_tool_calls
 from ..messages_via_chat.bridge import reconstruct_openai_response_from_chunks
 
 
@@ -49,7 +48,39 @@ def _is_empty_gemini_chat_chunk(chunk: Dict) -> bool:
     return True
 
 
-def _encode_compact_json(payload: Dict) -> bytes:
+def _normalize_stream_tool_calls(chunk: Dict, tool_index_map: Dict[int, int]) -> Dict:
+    """Normalize native Copilot chat tool-call chunks to OpenAI client expectations."""
+    for choice in chunk.get("choices", []) or []:
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            continue
+
+        tool_calls = delta.get("tool_calls")
+        if not isinstance(tool_calls, list):
+            continue
+
+        if "content" not in delta:
+            delta["content"] = None
+
+        for tool_call in tool_calls:
+            if not isinstance(tool_call, dict):
+                continue
+
+            upstream_index = tool_call.get("index", 0)
+            if not isinstance(upstream_index, int):
+                upstream_index = 0
+            if upstream_index not in tool_index_map:
+                tool_index_map[upstream_index] = len(tool_index_map)
+            tool_call["index"] = tool_index_map[upstream_index]
+
+            function = tool_call.get("function")
+            if isinstance(function, dict) and "name" in function and "arguments" not in function:
+                function["arguments"] = ""
+
+    return chunk
+
+
+def encode_compact_json(payload: Dict) -> bytes:
     """Serialize JSON compactly in UTF-8 without ASCII-escaping non-ASCII text.
 
     Copilot enforces a strict 5 MiB request body limit on ``/chat/completions``.
@@ -73,7 +104,7 @@ def _post_chat_completions(
     if not any(k.lower() == "content-type" for k in post_headers):
         post_headers["Content-Type"] = "application/json"
     if body is None:
-        body = _encode_compact_json(payload)
+        body = encode_compact_json(payload)
     return upstream.post(
         f"{upstream.get_copilot_base_url()}/chat/completions",
         headers=post_headers,
@@ -461,37 +492,3 @@ def stream_chat_completions(
 
 
 handler = ChatDirectHandler()
-
-
-def handle_chat_direct(
-    payload: Dict,
-    headers: Dict,
-    request_id: str,
-    request_body: bytes,
-    request_size: int,
-    start_time: float,
-    original_model: str,
-    translated_model: str,
-    original_request_body: Dict = None,
-    request_headers: Dict = None,
-    client_ip: str = None,
-    user_id: str = "anonymous",
-) -> Any:
-    """Handle one direct Chat Completions request (streaming or non-streaming)."""
-    ctx = RequestContext(
-        request_id=request_id,
-        start_time=start_time,
-        original_model=original_model,
-        translated_model=translated_model,
-        payload=payload,
-        original_request_body=original_request_body,
-        request_headers=request_headers or {},
-        client_ip=client_ip,
-        user_id=user_id,
-        extra={
-            "upstream_headers": headers,
-            "request_body": request_body,
-            "request_size": request_size,
-        },
-    )
-    return handler.handle(ctx)

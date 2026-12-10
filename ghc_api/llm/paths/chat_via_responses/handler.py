@@ -270,37 +270,3 @@ def stream_chat_via_responses(
 
 
 handler = ChatViaResponsesHandler()
-
-
-def handle_chat_via_responses(
-    payload: Dict,
-    headers: Dict,
-    request_id: str,
-    request_body: Any,
-    request_size: int,
-    start_time: float,
-    original_model: str,
-    translated_model: str,
-    original_request_body: Dict = None,
-    request_headers: Dict = None,
-    client_ip: str = None,
-    user_id: str = "anonymous",
-) -> Any:
-    """Run one Chat Completions request through the Responses path handler."""
-    ctx = RequestContext(
-        request_id=request_id,
-        start_time=start_time,
-        original_model=original_model,
-        translated_model=translated_model,
-        payload=payload,
-        original_request_body=original_request_body,
-        request_headers=request_headers or {},
-        client_ip=client_ip,
-        user_id=user_id,
-        extra={
-            "upstream_headers": headers,
-            "request_body": request_body,
-            "request_size": request_size,
-        },
-    )
-    return handler.handle(ctx)

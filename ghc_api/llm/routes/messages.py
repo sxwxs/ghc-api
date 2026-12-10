@@ -27,22 +27,14 @@ from ...copilot.models import (
     translate_model_name,
 )
 from ...state import state
-from ..common.image_trim import trim_excess_anthropic_images
+from ..common.handler import RequestContext
+from ..common.image_trim import anthropic_messages_have_vision, trim_excess_anthropic_images
 from ..common.reasoning_carrier import strip_reasoning_carriers_from_messages_payload
-from ..paths.messages_direct.handler import (
-    filter_payload_for_copilot,
-    get_anthropic_headers,
-    handle_direct_anthropic_request,
-)
-from ..paths.messages_via_chat.bridge import (
-    apply_system_prompt_filters,
-    apply_tool_result_suffix_filter,
-)
-from ..paths.messages_via_chat.handler import _anthropic_messages_have_vision, handle_translated_request
-from ..paths.messages_via_responses.handler import (
-    _anthropic_json_error,
-    handle_responses_anthropic_request,
-)
+from ..paths.messages_direct import handler as _messages_direct_path
+from ..paths.messages_direct.handler import filter_payload_for_copilot, get_anthropic_headers
+from ..paths.messages_via_chat import handler as _messages_via_chat_path
+from ..paths.messages_via_responses import handler as _messages_via_responses_path
+from ..paths.messages_via_responses.handler import anthropic_json_error
 from ..paths.messages_via_responses.request_bridge import StrictJSONError, parse_strict_json_bytes
 
 
@@ -75,9 +67,9 @@ def anthropic_messages():
     try:
         anthropic_payload = parse_strict_json_bytes(original_request_raw)
     except StrictJSONError as exc:
-        return _anthropic_json_error(str(exc), 400)
+        return anthropic_json_error(str(exc), 400)
     if not isinstance(anthropic_payload, dict):
-        return _anthropic_json_error("Anthropic request body must be a JSON object", 400)
+        return anthropic_json_error("Anthropic request body must be a JSON object", 400)
 
     upstream.ensure_copilot_token()
 
@@ -94,7 +86,7 @@ def anthropic_messages():
         anthropic_payload = {**anthropic_payload, "model": translated_model}
 
     if is_non_chat_model(translated_model):
-        return _anthropic_json_error(
+        return anthropic_json_error(
             f"Model '{original_model}' is not a chat model. Use its advertised endpoints.", 400
         )
 
@@ -123,52 +115,45 @@ def anthropic_messages():
                 f"[Anthropic API] Removed {removed_carriers} synthetic Responses "
                 f"reasoning carrier block(s) before native Anthropic forwarding"
             )
-        anthropic_payload = apply_system_prompt_filters_to_payload(anthropic_payload)
-        anthropic_payload = apply_tool_result_suffix_filter_to_payload(anthropic_payload)
-        anthropic_payload = translate_thinking_enabled_to_adaptive(anthropic_payload, translated_model)
-        anthropic_payload = apply_effort_policy(anthropic_payload, translated_model)
-        print(f"[Anthropic API] Using direct Anthropic API path for model: {translated_model}")
-        return handle_direct_anthropic_request(
-            anthropic_payload, request_id, start_time, original_model, translated_model,
-            original_request_body, request_headers, client_ip=client_ip, user_id=user_id,
+    elif path == "chat":
+        anthropic_payload, removed_carriers = strip_reasoning_carriers_from_messages_payload(
+            anthropic_payload,
+            keep=lambda signature: is_chat_reasoning_for(signature, translated_model),
         )
+        if removed_carriers:
+            counters.incr("mod.responses_reasoning_carrier_strip", removed_carriers)
+            print(
+                f"[Anthropic API] Removed {removed_carriers} synthetic Responses "
+                f"reasoning carrier block(s) before OpenAI translation"
+            )
 
-    if path == "responses":
-        anthropic_payload = apply_system_prompt_filters_to_payload(anthropic_payload)
-        anthropic_payload = apply_tool_result_suffix_filter_to_payload(anthropic_payload)
-        print(f"[Anthropic API] Using Responses compatibility path for model: {translated_model}")
-        return handle_responses_anthropic_request(
-            anthropic_payload=anthropic_payload,
-            request_id=request_id,
-            start_time=start_time,
-            original_model=original_model,
-            translated_model=translated_model,
-            original_request_body=original_request_body,
-            original_request_raw=original_request_raw,
-            request_headers=request_headers,
-            client_ip=client_ip,
-            user_id=user_id,
-        )
-
-    anthropic_payload, removed_carriers = strip_reasoning_carriers_from_messages_payload(
-        anthropic_payload,
-        keep=lambda signature: is_chat_reasoning_for(signature, translated_model),
-    )
-    if removed_carriers:
-        counters.incr("mod.responses_reasoning_carrier_strip", removed_carriers)
-        print(
-            f"[Anthropic API] Removed {removed_carriers} synthetic Responses "
-            f"reasoning carrier block(s) before OpenAI translation"
-        )
     anthropic_payload = apply_system_prompt_filters_to_payload(anthropic_payload)
     anthropic_payload = apply_tool_result_suffix_filter_to_payload(anthropic_payload)
-    anthropic_payload = translate_thinking_enabled_to_adaptive(anthropic_payload, translated_model)
-    anthropic_payload = apply_effort_policy(anthropic_payload, translated_model)
-    print(f"[Anthropic API] Using OpenAI translation path for model: {translated_model}")
-    return handle_translated_request(
-        anthropic_payload, request_id, start_time, original_model, translated_model,
-        original_request_body, request_headers, client_ip=client_ip, user_id=user_id,
-    )
+    if path != "responses":
+        anthropic_payload = translate_thinking_enabled_to_adaptive(anthropic_payload, translated_model)
+        anthropic_payload = apply_effort_policy(anthropic_payload, translated_model)
+
+    if path == "direct":
+        print(f"[Anthropic API] Using direct Anthropic API path for model: {translated_model}")
+        path_handler = _messages_direct_path.handler
+    elif path == "responses":
+        print(f"[Anthropic API] Using Responses compatibility path for model: {translated_model}")
+        path_handler = _messages_via_responses_path.handler
+    else:
+        print(f"[Anthropic API] Using OpenAI translation path for model: {translated_model}")
+        path_handler = _messages_via_chat_path.handler
+    return path_handler.handle(RequestContext(
+        request_id=request_id,
+        start_time=start_time,
+        original_model=original_model,
+        translated_model=translated_model,
+        payload=anthropic_payload,
+        original_request_body=original_request_body,
+        request_headers=request_headers,
+        client_ip=client_ip,
+        user_id=user_id,
+        original_request_raw=original_request_raw,
+    ))
 
 
 def apply_effort_policy(payload: Dict, translated_model: str) -> Dict:
@@ -305,13 +290,7 @@ def apply_system_prompt_filters_to_payload(payload: Dict) -> Dict:
                     counters.incr("mod.billing_header_removal")
                     continue
                 # Only apply removal filters, not additions (we'll handle additions separately)
-                filtered_text = original_text
-                for remove_str in state.system_prompt_remove:
-                    if remove_str in filtered_text:
-                        filtered_text = filtered_text.replace(remove_str, "")
-                        counters.incr("mod.system_prompt_remove")
-                        print(f"[Content Filter] Removed from system prompt: {remove_str[:50]}{'...' if len(remove_str) > 50 else ''}")
-
+                filtered_text = apply_system_prompt_filters(original_text)
                 if filtered_text != original_text:
                     modified = True
                     new_system.append({**block, "text": filtered_text})
@@ -339,9 +318,12 @@ def apply_system_prompt_filters_to_payload(payload: Dict) -> Dict:
 def apply_tool_result_suffix_filter_to_payload(payload: Dict) -> Dict:
     """Apply tool result suffix filters to Anthropic payload.
 
-    Removes trailing suffixes from tool_result content in messages.
-    Returns a new payload with filtered tool results.
+    Removes trailing suffixes from ``tool_result`` content: a string content,
+    or each text block of a list content. Returns a new payload when anything
+    changed.
     """
+    if not state.tool_result_suffix_remove:
+        return payload
     messages = payload.get("messages", [])
     if not messages:
         return payload
@@ -350,7 +332,7 @@ def apply_tool_result_suffix_filter_to_payload(payload: Dict) -> Dict:
     modified = False
 
     for msg in messages:
-        content = msg.get("content")
+        content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
             new_messages.append(msg)
             continue
@@ -359,19 +341,13 @@ def apply_tool_result_suffix_filter_to_payload(payload: Dict) -> Dict:
         msg_modified = False
 
         for block in content:
-            if block.get("type") == "tool_result":
+            if isinstance(block, dict) and block.get("type") == "tool_result":
                 tool_content = block.get("content", "")
-                if isinstance(tool_content, str):
-                    filtered_content = apply_tool_result_suffix_filter(tool_content)
-                    if filtered_content != tool_content:
-                        msg_modified = True
-                        new_content.append({**block, "content": filtered_content})
-                    else:
-                        new_content.append(block)
-                else:
-                    new_content.append(block)
-            else:
-                new_content.append(block)
+                filtered_content = _filter_tool_result_content(tool_content)
+                if filtered_content is not tool_content:
+                    msg_modified = True
+                    block = {**block, "content": filtered_content}
+            new_content.append(block)
 
         if msg_modified:
             modified = True
@@ -383,6 +359,45 @@ def apply_tool_result_suffix_filter_to_payload(payload: Dict) -> Dict:
         return {**payload, "messages": new_messages}
 
     return payload
+
+
+def _filter_tool_result_content(tool_content):
+    """Suffix-filter one ``tool_result.content``; return the same object if unchanged."""
+    if isinstance(tool_content, str):
+        filtered = apply_tool_result_suffix_filter(tool_content)
+        return tool_content if filtered == tool_content else filtered
+    if not isinstance(tool_content, list):
+        return tool_content
+    parts = []
+    changed = False
+    for part in tool_content:
+        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+            filtered = apply_tool_result_suffix_filter(part["text"])
+            if filtered != part["text"]:
+                part = {**part, "text": filtered}
+                changed = True
+        parts.append(part)
+    return parts if changed else tool_content
+
+
+def apply_system_prompt_filters(system_text: str) -> str:
+    """Remove the strings listed in ``system_prompt_remove`` from system prompt text."""
+    for remove_str in state.system_prompt_remove:
+        if remove_str and remove_str in system_text:
+            system_text = system_text.replace(remove_str, "")
+            counters.incr("mod.system_prompt_remove")
+            print(f"[Content Filter] Removed from system prompt: {remove_str[:50]}{'...' if len(remove_str) > 50 else ''}")
+    return system_text
+
+
+def apply_tool_result_suffix_filter(content: str) -> str:
+    """Remove the suffixes listed in ``tool_result_suffix_remove`` from the end of ``content``."""
+    for suffix in state.tool_result_suffix_remove:
+        if suffix and content.endswith(suffix):
+            content = content[:-len(suffix)]
+            counters.incr("mod.tool_result_suffix_remove")
+            print(f"[Content Filter] Removed suffix from tool result: {suffix[:50]}{'...' if len(suffix) > 50 else ''}")
+    return content
 
 
 # Seconds. A client waits on this before it can send its turn.
@@ -401,7 +416,7 @@ def anthropic_count_tokens():
     """
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
-        return _anthropic_json_error("Anthropic request body must be a JSON object", 400)
+        return anthropic_json_error("Anthropic request body must be a JSON object", 400)
 
     original_model = payload.get("model", "")
     model_id = translate_model_name(original_model)
@@ -410,7 +425,7 @@ def anthropic_count_tokens():
     body = filter_payload_for_copilot({**payload, "model": model_id})
     try:
         upstream.ensure_copilot_token()
-        headers = get_anthropic_headers(_anthropic_messages_have_vision(body.get("messages", [])))
+        headers = get_anthropic_headers(anthropic_messages_have_vision(body.get("messages", [])))
         headers["X-Initiator"] = "agent"
         response = upstream.post(
             f"{upstream.get_copilot_base_url()}/v1/messages/count_tokens",
@@ -418,7 +433,7 @@ def anthropic_count_tokens():
         )
     except (requests.RequestException, RuntimeError) as exc:
         print(f"[count_tokens] Copilot request failed for {model_id}: {exc}")
-        return _anthropic_json_error(f"Copilot count_tokens request failed: {exc}", 502, "api_error")
+        return anthropic_json_error(f"Copilot count_tokens request failed: {exc}", 502, "api_error")
 
     if response.status_code != 200:
         print(f"[count_tokens] Copilot returned HTTP {response.status_code} for {model_id}: "

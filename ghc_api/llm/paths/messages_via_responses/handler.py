@@ -20,20 +20,17 @@ import requests
 from flask import Response, jsonify, stream_with_context
 
 from ....analytics.counters import counters
+from ....auth.request_info import claude_code_session_id
 from ....copilot import upstream
 from ....copilot.models import anthropic_responses_wire_profile
 from ....state import state
 from ....storage.cache import cache
 from ....storage.diagnostics import log_connection_retry
 from ...common.handler import PathHandler, RequestContext
-from ...common.keepalive import BackgroundResult
+from ...common.image_trim import anthropic_messages_have_vision
+from ...common.keepalive import BackgroundResult, wait_anthropic_response_with_ping
 from ...common.responses_recovery import RetryingResponsesResponse
-from ..messages_via_chat.handler import (
-    _anthropic_error_event,
-    _anthropic_messages_have_vision,
-    _extract_session_id as _extract_responses_session_id,
-    _wait_anthropic_response_with_ping,
-)
+from ...common.sse import anthropic_error_event
 from .compat_audit import (
     CLAUDE_CLI_TOOL_CONTRACT_BASELINES,
     audit_anthropic_request,
@@ -54,7 +51,7 @@ _warning_log_lock = threading.Lock()
 _warning_log_times: Dict[Tuple[str, str, str], float] = {}
 
 
-def _anthropic_json_error(
+def anthropic_json_error(
     message: str,
     status_code: int = 400,
     error_type: str = "invalid_request_error",
@@ -256,7 +253,7 @@ def _responses_transport_error(
     error_type = "api_error"
     if status_code == 504:
         error_type = "timeout_error"
-    return _anthropic_json_error(message, status_code, error_type, warnings)
+    return anthropic_json_error(message, status_code, error_type, warnings)
 
 
 def _cache_responses_local_failure(
@@ -423,11 +420,11 @@ def _stream_pending_anthropic_responses_request(
                             stream=True,
                             timeout=state.upstream_read_timeout,
                         ), label="messages_responses")
-                        response = yield from _wait_anthropic_response_with_ping(
+                        response = yield from wait_anthropic_response_with_ping(
                             active_pending
                         )
                     else:
-                        response = yield from _wait_anthropic_response_with_ping(
+                        response = yield from wait_anthropic_response_with_ping(
                             active_pending, emit_initial_ping=True
                         )
                     active_pending = None
@@ -461,7 +458,7 @@ def _stream_pending_anthropic_responses_request(
                 except Exception:
                     upstream_error = {"message": "Upstream Responses API returned a non-JSON error"}
                 error = anthropic_error_from_responses(upstream_error, response.status_code)
-                yield _anthropic_error_event(error, response.status_code)
+                yield anthropic_error_event(error, response.status_code)
                 cache.add_request(request_id, _responses_request_cache_record(
                     request_headers=request_headers,
                     client_ip=client_ip,
@@ -679,13 +676,13 @@ def handle_responses_anthropic_request(
             warnings=warnings,
             compatibility_audit=request_audit,
         )
-        return _anthropic_json_error(
+        return anthropic_json_error(
             "Anthropic request shape is not supported by the active compatibility profile",
             400,
             warnings=warnings,
         )
 
-    session_id = _extract_responses_session_id(request_headers, anthropic_payload)
+    session_id = claude_code_session_id(request_headers, anthropic_payload)
     try:
         conversion = convert_anthropic_to_responses(
             anthropic_payload,
@@ -715,7 +712,7 @@ def handle_responses_anthropic_request(
             request_report=exc.report,
             compatibility_audit=request_audit,
         )
-        return _anthropic_json_error(str(exc), 400, warnings=conversion_warnings)
+        return anthropic_json_error(str(exc), 400, warnings=conversion_warnings)
     except (TypeError, ValueError) as exc:
         _cache_responses_local_failure(
             request_id=request_id,
@@ -733,7 +730,7 @@ def handle_responses_anthropic_request(
             warnings=warnings,
             compatibility_audit=request_audit,
         )
-        return _anthropic_json_error(str(exc), 400, warnings=warnings)
+        return anthropic_json_error(str(exc), 400, warnings=warnings)
 
     warnings = _merge_compatibility_warnings(warnings, conversion.report.warnings)
     responses_payload = conversion.payload
@@ -745,7 +742,7 @@ def handle_responses_anthropic_request(
     # converted payload would let a 1 MB body be retained under a 219-byte
     # accounting, once per cached entry.
     request_size = len(original_request_raw)
-    enable_vision = _anthropic_messages_have_vision(anthropic_payload.get("messages", []), include_document=True)
+    enable_vision = anthropic_messages_have_vision(anthropic_payload.get("messages", []), include_document=True)
     is_agent_call = any(
         isinstance(message, dict) and message.get("role") == "assistant"
         for message in anthropic_payload.get("messages", [])
@@ -1035,7 +1032,7 @@ def handle_responses_anthropic_request(
             response_size=len(getattr(response, "text", "").encode("utf-8")),
         )
         _log_compatibility_warnings(request_id, warnings)
-        return _anthropic_json_error(
+        return anthropic_json_error(
             "Unsupported Responses response shape", 502, "api_error", warnings
         )
     response_audit = audit_responses_event(
@@ -1182,8 +1179,6 @@ class MessagesViaResponsesHandler(PathHandler):
     """Serve ``/v1/messages`` through Copilot's ``/v1/responses``."""
 
     endpoint = "/v1/messages"
-    retry_endpoint = "/v1/messages (responses)"
-    log_prefix = "[Anthropic->Responses]"
 
     def handle(self, ctx: RequestContext) -> Any:
         return handle_responses_anthropic_request(

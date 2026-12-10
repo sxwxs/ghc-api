@@ -17,6 +17,7 @@ from flask import Response, jsonify, stream_with_context
 
 from ....analytics.counters import counters
 from ....analytics.live_stats import is_output_event
+from ....auth.request_info import claude_code_session_id
 from ....copilot import upstream
 from ....copilot.chat_conventions import add_cache_breakpoints, interaction_headers
 from ....state import state
@@ -24,17 +25,19 @@ from ....storage.cache import cache
 from ....storage.diagnostics import log_error_request, log_tool_result_cleanup
 from ...common import messages_recovery as web_search_fallback
 from ...common.handler import PathHandler, PreparedRequest, RequestContext
+from ...common.image_trim import anthropic_messages_have_vision
 from ...common.keepalive import (
     BackgroundResult,
     KEEPALIVE,
     iter_lines_with_keepalive,
-    wait_result_with_keepalive,
+    wait_anthropic_response_with_ping,
 )
 from ...common.messages_recovery import (
     extract_orphaned_tool_use_ids,
     is_orphaned_tool_result_error,
     remove_orphaned_tool_results,
 )
+from ...common.sse import anthropic_error_event, parse_response_body
 from ..messages_via_responses.request_bridge import anthropic_error_from_responses
 from .bridge import (
     AnthropicStreamState,
@@ -43,50 +46,6 @@ from .bridge import (
     translate_chunk_to_anthropic_events,
     translate_openai_to_anthropic,
 )
-
-
-def _anthropic_messages_have_vision(messages: Any, include_document: bool = False) -> bool:
-    if not isinstance(messages, list):
-        return False
-    for msg in messages:
-        if not isinstance(msg, dict):
-            continue
-        content = msg.get("content")
-        if not isinstance(content, list):
-            continue
-        for block in content:
-            if not isinstance(block, dict):
-                continue
-            block_type = block.get("type")
-            if block_type == "image" or (include_document and block_type == "document"):
-                return True
-            if block_type == "tool_result":
-                nested = block.get("content")
-                if isinstance(nested, list):
-                    for part in nested:
-                        if not isinstance(part, dict):
-                            continue
-                        part_type = part.get("type")
-                        if part_type == "image" or (include_document and part_type == "document"):
-                            return True
-    return False
-
-
-def _extract_session_id(
-    request_headers: Optional[Dict[str, Any]],
-    request_body: Optional[Dict[str, Any]],
-) -> Optional[str]:
-    if isinstance(request_headers, dict):
-        for key, value in request_headers.items():
-            if str(key).lower() == "x-claude-code-session-id" and isinstance(value, str) and value.strip():
-                return value.strip()
-    if isinstance(request_body, dict):
-        metadata = request_body.get("metadata")
-        if isinstance(metadata, dict):
-            user_id = metadata.get("user_id")
-            if isinstance(user_id, str) and user_id.strip():
-                return user_id.strip()
-    return None
 
 
 def _count_user_turns(payload: Dict) -> int:
@@ -149,60 +108,6 @@ def _post_translated_chat(headers: Dict, body: bytes, stream: bool):
     )
 
 
-def _parse_response_body(response: requests.Response):
-    try:
-        return response.json()
-    except Exception:
-        return response.text
-
-
-def _anthropic_ping_event() -> str:
-    return 'event: ping\ndata: {"type": "ping"}\n\n'
-
-
-def _anthropic_error_event(response_body, status_code: int) -> str:
-    if isinstance(response_body, dict) and response_body.get("type") == "error" and isinstance(response_body.get("error"), dict):
-        payload = response_body
-    else:
-        if isinstance(response_body, dict):
-            inner = response_body.get("error")
-            if isinstance(inner, dict):
-                message = inner.get("message") or json.dumps(response_body)
-            elif isinstance(inner, str):
-                message = inner
-            else:
-                message = response_body.get("message") or json.dumps(response_body)
-        else:
-            message = str(response_body or f"Upstream returned HTTP {status_code}")
-        payload = {
-            "type": "error",
-            "error": {
-                "type": "api_error" if status_code >= 500 else "invalid_request_error",
-                "message": message,
-            },
-        }
-    return f"event: error\ndata: {json.dumps(payload)}\n\n"
-
-
-def _wait_anthropic_response_with_ping(pending_response, emit_initial_ping: bool = False):
-    if emit_initial_ping:
-        counters.incr("ping_sent")
-        yield _anthropic_ping_event()
-
-    result_iter = wait_result_with_keepalive(
-        pending_response,
-        state.sse_keepalive_interval,
-    )
-    while True:
-        try:
-            item = next(result_iter)
-        except StopIteration as stop:
-            return stop.value
-        if item is KEEPALIVE:
-            counters.incr("ping_sent")
-            yield _anthropic_ping_event()
-
-
 class MessagesViaChatHandler(PathHandler):
     """Serve Anthropic ``/v1/messages`` through Copilot's ``/chat/completions``."""
 
@@ -212,7 +117,7 @@ class MessagesViaChatHandler(PathHandler):
     max_recovery_attempts = 3
 
     def _build_prepared(self, ctx: RequestContext, anthropic_payload: Dict[str, Any]) -> PreparedRequest:
-        enable_vision = _anthropic_messages_have_vision(anthropic_payload.get("messages", []))
+        enable_vision = anthropic_messages_have_vision(anthropic_payload.get("messages", []))
         openai_payload = _translated_openai_payload(anthropic_payload)
         body_bytes = _translated_chat_body(openai_payload)
         is_agent_call = any(
@@ -222,7 +127,7 @@ class MessagesViaChatHandler(PathHandler):
         headers = upstream.get_copilot_headers(enable_vision)
         headers["X-Initiator"] = "agent" if is_agent_call else "user"
         headers.update(interaction_headers(
-            _extract_session_id(ctx.request_headers, ctx.original_request_body or anthropic_payload),
+            claude_code_session_id(ctx.request_headers, ctx.original_request_body or anthropic_payload),
             _count_user_turns(anthropic_payload),
             headers.get("X-Request-Id"),
         ))
@@ -331,7 +236,7 @@ class MessagesViaChatHandler(PathHandler):
             cleanup["final_response"] = response.text
             log_tool_result_cleanup(cleanup)
 
-        upstream_error = _parse_response_body(response)
+        upstream_error = parse_response_body(response)
         error_body = _translated_chat_error(upstream_error, response.status_code)
         resp_size = len(response.text.encode("utf-8"))
         response.close()
@@ -420,13 +325,13 @@ def stream_messages_via_chat(
                 ),
                 label="messages_translated",
             )
-            response = yield from _wait_anthropic_response_with_ping(pending_response)
+            response = yield from wait_anthropic_response_with_ping(pending_response)
             pending_response = None
             status_code = response.status_code
             response_text = None
             if not response.ok:
                 pending_response = BackgroundResult(lambda: response.text, label="messages_translated")
-                response_text = yield from _wait_anthropic_response_with_ping(pending_response)
+                response_text = yield from wait_anthropic_response_with_ping(pending_response)
                 pending_response = None
 
             if (
@@ -454,22 +359,22 @@ def stream_messages_via_chat(
                     lambda: _post_translated_chat(headers, new_request_body, stream=True),
                     label="messages_translated",
                 )
-                response = yield from _wait_anthropic_response_with_ping(pending_response)
+                response = yield from wait_anthropic_response_with_ping(pending_response)
                 pending_response = None
                 status_code = response.status_code
                 if not response.ok:
                     pending_response = BackgroundResult(lambda: response.text, label="messages_translated")
-                    response_text = yield from _wait_anthropic_response_with_ping(pending_response)
+                    response_text = yield from wait_anthropic_response_with_ping(pending_response)
                     pending_response = None
 
             if not response.ok:
                 try:
                     upstream_error_size = len(response_text.encode("utf-8"))
-                    upstream_error = _parse_response_body(response)
+                    upstream_error = parse_response_body(response)
                     anthropic_error = _translated_chat_error(upstream_error, status_code)
                 finally:
                     response.close()
-                yield _anthropic_error_event(anthropic_error, status_code)
+                yield anthropic_error_event(anthropic_error, status_code)
             else:
                 for line in iter_lines_with_keepalive(response, state.sse_keepalive_interval):
                     if line is KEEPALIVE:
@@ -493,7 +398,7 @@ def stream_messages_via_chat(
                                 upstream_error = chunk
                                 upstream_error_size = len(data.encode("utf-8"))
                                 anthropic_error = _translated_chat_error(chunk, status_code)
-                                yield _anthropic_error_event(anthropic_error, status_code)
+                                yield anthropic_error_event(anthropic_error, status_code)
                                 break
                             response_chunks.append(chunk)
 
@@ -518,7 +423,7 @@ def stream_messages_via_chat(
             print(f"[Stream Anthropic] Upstream timeout/connection error for request {request_id}: {type(e).__name__}")
             anthropic_error = {"type": "error", "error": {"type": "api_error", "message": "Upstream connection failed"}}
             try:
-                yield _anthropic_error_event(anthropic_error, status_code)
+                yield anthropic_error_event(anthropic_error, status_code)
             except GeneratorExit:
                 pass
         except GeneratorExit:
@@ -532,7 +437,7 @@ def stream_messages_via_chat(
             print(f"[Stream Anthropic] Error for request {request_id}: {type(e).__name__}: {e}")
             anthropic_error = {"type": "error", "error": {"type": "api_error", "message": str(e)}}
             try:
-                yield _anthropic_error_event(anthropic_error, status_code)
+                yield anthropic_error_event(anthropic_error, status_code)
             except GeneratorExit:
                 pass
         finally:
@@ -579,29 +484,3 @@ def stream_messages_via_chat(
 
 
 handler = MessagesViaChatHandler()
-
-
-def handle_translated_request(
-    anthropic_payload: Dict,
-    request_id: str,
-    start_time: float,
-    original_model: str,
-    translated_model: str,
-    original_request_body: Dict = None,
-    request_headers: Dict = None,
-    client_ip: str = None,
-    user_id: str = "anonymous",
-) -> Any:
-    """Run one translated Messages request through the path handler."""
-    ctx = RequestContext(
-        request_id=request_id,
-        start_time=start_time,
-        original_model=original_model,
-        translated_model=translated_model,
-        payload=anthropic_payload,
-        original_request_body=original_request_body,
-        request_headers=request_headers or {},
-        client_ip=client_ip,
-        user_id=user_id,
-    )
-    return handler.handle(ctx)

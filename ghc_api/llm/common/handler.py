@@ -14,7 +14,13 @@ its full lifecycle:
 4. ``handle_stream`` / ``handle_non_stream`` -- translate or forward the
    upstream response back to the client and record it in the cache.
 
-The base class controls only the sequence above; no protocol switches live here."""
+The base class controls only the sequence above; no protocol switches live here.
+
+Routes always enter a path through ``handler.handle(ctx)``. Paths whose
+retries and recovery happen inside a pre-response keepalive stream
+(``messages_direct``, ``messages_via_responses``, ``responses_direct``,
+``responses_via_chat``) override ``handle()`` and do not use the rest of this
+sequence."""
 
 from __future__ import annotations
 

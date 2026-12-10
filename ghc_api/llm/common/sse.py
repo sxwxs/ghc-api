@@ -31,6 +31,39 @@ from ...storage.cache import cache
 from .keepalive import KEEPALIVE, iter_lines_with_keepalive
 
 
+def parse_response_body(response: requests.Response):
+    """Upstream body as JSON when it parses, otherwise as text."""
+    try:
+        return response.json()
+    except Exception:
+        return response.text
+
+
+def anthropic_error_event(response_body, status_code: int) -> str:
+    """Anthropic SSE ``error`` event for an upstream error body (any shape)."""
+    if isinstance(response_body, dict) and response_body.get("type") == "error" and isinstance(response_body.get("error"), dict):
+        payload = response_body
+    else:
+        if isinstance(response_body, dict):
+            inner = response_body.get("error")
+            if isinstance(inner, dict):
+                message = inner.get("message") or json.dumps(response_body)
+            elif isinstance(inner, str):
+                message = inner
+            else:
+                message = response_body.get("message") or json.dumps(response_body)
+        else:
+            message = str(response_body or f"Upstream returned HTTP {status_code}")
+        payload = {
+            "type": "error",
+            "error": {
+                "type": "api_error" if status_code >= 500 else "invalid_request_error",
+                "message": message,
+            },
+        }
+    return f"event: error\ndata: {json.dumps(payload)}\n\n"
+
+
 class SSEStreamHandler:
     """Base class for an SSE stream from Copilot back to the API client.
 

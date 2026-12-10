@@ -18,38 +18,6 @@ from ....copilot.chat_conventions import (
 from ....copilot.models import translate_model_name
 
 
-def apply_system_prompt_filters(system_text: str) -> str:
-    """Remove the strings listed in ``system_prompt_remove`` from system prompt text."""
-    from ....state import state
-    from ....analytics.counters import counters
-
-    # Remove specified strings from system prompt
-    for remove_str in state.system_prompt_remove:
-        if remove_str in system_text:
-            system_text = system_text.replace(remove_str, "")
-            counters.incr("mod.system_prompt_remove")
-            print(f"[Content Filter] Removed from system prompt: {remove_str[:50]}{'...' if len(remove_str) > 50 else ''}")
-
-    return system_text
-
-
-def apply_tool_result_suffix_filter(content: str) -> str:
-    """Remove trailing suffixes from tool result content.
-
-    Only removes strings if they appear at the END of the content.
-    """
-    from ....state import state
-    from ....analytics.counters import counters
-
-    for suffix in state.tool_result_suffix_remove:
-        if content.endswith(suffix):
-            content = content[:-len(suffix)]
-            counters.incr("mod.tool_result_suffix_remove")
-            print(f"[Content Filter] Removed suffix from tool result: {suffix[:50]}{'...' if len(suffix) > 50 else ''}")
-
-    return content
-
-
 def translate_anthropic_to_openai(payload: Dict) -> Dict:
     """Translate Anthropic API format to OpenAI format"""
     messages = []
@@ -59,8 +27,7 @@ def translate_anthropic_to_openai(payload: Dict) -> Dict:
     system = payload.get("system")
     if system:
         if isinstance(system, str):
-            system_text = apply_system_prompt_filters(system)
-            messages.append({"role": "system", "content": system_text})
+            messages.append({"role": "system", "content": system})
         elif isinstance(system, list):
             # Filter out billing headers which cause errors in GitHub API
             filtered_system = [
@@ -70,9 +37,7 @@ def translate_anthropic_to_openai(payload: Dict) -> Dict:
                 "x-anthropic-billing-header" not in block.get("text", "")
             ]
             if filtered_system:
-                system_text = "\n\n".join(filtered_system)
-                system_text = apply_system_prompt_filters(system_text)
-                messages.append({"role": "system", "content": system_text})
+                messages.append({"role": "system", "content": "\n\n".join(filtered_system)})
 
     # Translate messages
     for msg in payload.get("messages", []):
@@ -264,12 +229,12 @@ def _block_to_text_or_part(block: Any) -> Optional[Dict[str, Any]]:
 def translate_tool_result_content(tool_content: Any) -> Any:
     """Translate Anthropic tool_result.content to OpenAI tool message content.
 
-    Strings pass through the suffix filter. Block lists are converted to OpenAI
+    Strings pass through unchanged. Block lists are converted to OpenAI
     content parts (image -> image_url, tool_reference -> text, etc.) when images
     are present, or joined into text when all blocks are textual.
     """
     if isinstance(tool_content, str):
-        return apply_tool_result_suffix_filter(tool_content)
+        return tool_content
     if isinstance(tool_content, list):
         has_image = any(
             isinstance(b, dict) and b.get("type") in ("image", "image_url")
@@ -280,17 +245,14 @@ def translate_tool_result_content(tool_content: Any) -> Any:
             for b in tool_content:
                 part = _block_to_text_or_part(b)
                 if part and part.get("type") == "text":
-                    texts.append(apply_tool_result_suffix_filter(part.get("text", "")))
+                    texts.append(part.get("text", ""))
             return "\n\n".join(texts)
 
         parts: List[Dict[str, Any]] = []
         for b in tool_content:
             part = _block_to_text_or_part(b)
-            if part is None:
-                continue
-            if part.get("type") == "text":
-                part = {"type": "text", "text": apply_tool_result_suffix_filter(part.get("text", ""))}
-            parts.append(part)
+            if part is not None:
+                parts.append(part)
         return parts if parts else ""
     if tool_content is None:
         return ""
