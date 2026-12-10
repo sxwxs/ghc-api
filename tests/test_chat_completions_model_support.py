@@ -7,6 +7,7 @@ from ghc_api.copilot.models import (
     _configured_chat_completions_support_by_models_id,
     apply_configured_chat_completions_support,
 )
+from support import isolated_request_cache
 from ghc_api.app import create_app
 from ghc_api.storage.cache import cache
 from ghc_api.copilot.models import chat_completions_model_support
@@ -449,6 +450,55 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.mimetype, "application/json")
         self.assertIn("bad request", response.get_data(as_text=True))
+
+    def test_non_streaming_success_returns_chat_completion_and_records_usage(self):
+        class FakeResponse:
+            ok = True
+            status_code = 200
+
+            def json(self):
+                return {
+                    "id": "resp_1",
+                    "object": "response",
+                    "model": "mai-code-1-flash-internal",
+                    "status": "completed",
+                    "output": [{
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "hi"}],
+                    }],
+                    "usage": {"input_tokens": 10, "output_tokens": 2, "input_tokens_details": {"cached_tokens": 3}},
+                }
+
+        app = create_app()
+        payload = {
+            "model": "mai-code-1-flash-internal",
+            "messages": [{"role": "user", "content": "hello"}],
+        }
+
+        with isolated_request_cache() as request_cache, app.test_request_context("/v1/chat/completions"):
+            with mock.patch("ghc_api.copilot.upstream.post", return_value=FakeResponse()) as post:
+                response = chat_via_responses.handler.handle(RequestContext(
+                    request_id="req-nonstream",
+                    start_time=0,
+                    original_model="mai-code-1-flash-internal",
+                    translated_model="mai-code-1-flash-internal",
+                    payload=payload,
+                    original_request_body=payload,
+                    request_headers={},
+                    extra={"upstream_headers": {}, "request_body": b"{}", "request_size": 2},
+                ))
+            record = request_cache.get_record("req-nonstream")
+
+        self.assertTrue(post.call_args.args[0].endswith("/v1/responses"))
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertEqual(body["object"], "chat.completion")
+        self.assertEqual(body["choices"][0]["message"]["content"], "hi")
+        self.assertEqual(record["endpoint"], "/v1/chat/completions")
+        self.assertEqual(record["response_body"], body)
+        self.assertEqual((record["input_tokens"], record["output_tokens"]), (7, 2))
+        self.assertEqual(record["cache_read_input_tokens"], 3)
 
     def test_streaming_response_failed_emits_error_without_done(self):
         class FakeResponse:

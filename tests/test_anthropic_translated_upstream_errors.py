@@ -112,6 +112,47 @@ def test_non_streaming_upstream_error_is_translated_and_recorded(translated, mon
     assert record["response_body"] == result
 
 
+def test_non_streaming_success_is_translated_and_recorded(translated, monkeypatch):
+    app, cache = translated
+    completion = {
+        "id": "chatcmpl-1",
+        "model": "gemini-4-neon",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 4}},
+    }
+    monkeypatch.setattr(upstream_lib, "post", lambda *args, **kwargs: upstream_response(200, json.dumps(completion)))
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(False)
+        result = response.get_json()
+    assert response.status_code == 200
+    assert result["type"] == "message"
+    assert result["content"] == [{"type": "text", "text": "hi"}]
+    record = cache.get_record("request-id")
+    assert record["status_code"] == 200
+    assert record["response_body"] == result
+    assert record["input_tokens"] == 8
+    assert record["output_tokens"] == 3
+    assert record["cache_read_input_tokens"] == 4
+
+
+def test_non_streaming_connection_failure_is_an_anthropic_504(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(state, "max_connection_retries", 0)
+    monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: None)
+
+    def refuse(*args, **kwargs):
+        raise requests.exceptions.ConnectionError("upstream down")
+
+    monkeypatch.setattr(upstream_lib, "post", refuse)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(False)
+    assert response.status_code == 504
+    assert response.get_json() == {"type": "error", "error": {
+        "type": "api_error",
+        "message": "Upstream connection error after 1 attempts: ConnectionError",
+    }}
+
+
 def test_error_after_keepalive_is_still_delivered(translated, monkeypatch):
     app, cache = translated
     monkeypatch.setattr(state, "sse_keepalive_interval", 0.01)

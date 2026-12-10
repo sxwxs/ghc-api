@@ -3,6 +3,7 @@ import time
 import unittest
 from unittest import mock
 
+import requests
 from flask import Flask
 
 from support import isolated_request_cache
@@ -23,6 +24,21 @@ class _FakeStreamResponse:
 
     def iter_lines(self):
         yield from self._lines
+
+    def close(self):
+        pass
+
+
+class _FakeErrorResponse:
+    ok = False
+
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self._body = body
+        self.text = json.dumps(body)
+
+    def json(self):
+        return self._body
 
     def close(self):
         pass
@@ -108,6 +124,56 @@ class DirectAnthropicPreResponseKeepaliveTest(unittest.TestCase):
 
         self.assertNotIn('event: ping\ndata: {"type": "ping"}\n\n', body)
         self.assertIn("event: message_start\n", body)
+
+    def _stream_direct(self, request_id, post):
+        with mock.patch.object(upstream_lib, "post", side_effect=post), \
+                mock.patch.object(upstream_lib, "ensure_copilot_token"), \
+                mock.patch.object(messages_direct, "log_error_request"), \
+                mock.patch.object(messages_direct, "log_connection_retry"), \
+                mock.patch.object(state, "max_connection_retries", 0), \
+                mock.patch.object(state, "enable_web_search_proxy", False):
+            with self.app.test_request_context("/v1/messages", method="POST"):
+                response = messages_direct.handle_direct_anthropic_request(
+                    self._payload(),
+                    request_id=request_id,
+                    start_time=time.time(),
+                    original_model="claude-opus-4",
+                    translated_model="claude-opus-4",
+                    original_request_body=self._payload(),
+                    request_headers={},
+                )
+                return _collect_response(response)
+
+    def test_slow_upstream_error_is_sent_as_an_event_and_recorded(self):
+        error = {"type": "error", "error": {"type": "invalid_request_error", "message": "bad request"}}
+
+        def slow_post(*args, **kwargs):
+            time.sleep(0.12)
+            return _FakeErrorResponse(400, error)
+
+        body = self._stream_direct("req-slow-error", slow_post)
+
+        self.assertTrue(body.startswith('event: ping\ndata: {"type": "ping"}\n\n'))
+        self.assertIn(f"event: error\ndata: {json.dumps(error)}\n\n", body)
+        record = self.cache.get_record("req-slow-error")
+        self.assertEqual(record["status_code"], 400)
+        self.assertEqual(record["response_body"], error)
+        self.assertEqual(record["endpoint"], "/v1/messages")
+
+    def test_slow_connection_failure_is_recorded_as_504(self):
+        def slow_failure(*args, **kwargs):
+            time.sleep(0.12)
+            raise requests.exceptions.ConnectionError("upstream down")
+
+        body = self._stream_direct("req-slow-connection-error", slow_failure)
+
+        self.assertIn("event: error\n", body)
+        record = self.cache.get_record("req-slow-connection-error")
+        self.assertEqual(record["status_code"], 504)
+        self.assertEqual(
+            record["response_body"]["error"]["message"],
+            "Upstream connection error after 1 attempts: ConnectionError",
+        )
 
     def test_translated_stream_slow_upstream_headers_emit_ping(self):
         def slow_post(*args, **kwargs):
