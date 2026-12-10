@@ -106,7 +106,7 @@ def remove_web_search_tools(payload: Dict) -> Dict:
     if not tools:
         return payload
 
-    filtered = [t for t in tools if not (isinstance(t.get("type", ""), str) and t["type"].startswith("web_search"))]
+    filtered = [t for t in tools if not str(t.get("type") or "").startswith("web_search")]
 
     new_payload = dict(payload)
     if filtered:
@@ -157,11 +157,11 @@ def extract_orphaned_tool_use_ids(error_response: str) -> List[str]:
     start_idx = error_response.find(marker)
     if start_idx != -1:
         start_idx += len(marker)
-        # Find the end of the ID (ends with period, space, quote, or backslash)
+        # Find the end of the ID (ends with period, whitespace, quote, or backslash)
         end_idx = start_idx
         while end_idx < len(error_response):
             char = error_response[end_idx]
-            if char in ".  \"\\'\\n":
+            if char in ".\"'\\" or char.isspace():
                 break
             end_idx += 1
         tool_id = error_response[start_idx:end_idx].strip()

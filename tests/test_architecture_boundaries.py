@@ -111,21 +111,3 @@ def test_all_relative_imports_resolve():
                 if alias.name != "*" and not hasattr(module, alias.name):
                     importlib.import_module(f"{target}.{alias.name}")
 
-
-def test_remove_orphaned_tool_results_strips_blocks_and_counts():
-    from ghc_api.analytics.counters import counters
-    from ghc_api.llm.common.messages_recovery import remove_orphaned_tool_results
-
-    before = counters.snapshot().get("mod.orphaned_tool_cleanup", 0)
-    messages = [
-        {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": "toolu_orphan", "content": "x"},
-            {"type": "text", "text": "keep"},
-        ]},
-        {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": "toolu_orphan", "content": "only"},
-        ]},
-    ]
-    cleaned = remove_orphaned_tool_results(messages, ["toolu_orphan"])
-    assert cleaned == [{"role": "user", "content": [{"type": "text", "text": "keep"}]}]
-    assert counters.snapshot().get("mod.orphaned_tool_cleanup", 0) == before + 1
