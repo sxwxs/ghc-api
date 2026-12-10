@@ -6,8 +6,7 @@ import pytest
 import yaml
 
 from ghc_api import settings
-from ghc_api.app import create_app
-from ghc_api.state import State, state
+from ghc_api.state import State
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,11 +55,3 @@ def test_validation_error_leaves_state_untouched():
             fresh,
         )
     assert fresh.enable_auth is False
-
-
-def test_models_full_refresh_is_auth_protected(monkeypatch):
-    monkeypatch.setattr(state, "enable_auth", True)
-    client = create_app().test_client()
-    for path in ("/v1/models/full/refresh", "/models/full/refresh"):
-        resp = client.post(path)
-        assert resp.status_code == 401

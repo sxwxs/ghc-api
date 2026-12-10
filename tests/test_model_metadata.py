@@ -156,3 +156,11 @@ class ModelMetadataTest(unittest.TestCase):
                         self.assertEqual(self.client.get(path).status_code, 401)
                 self.assertEqual(require.call_count, len(paths))
                 fetch.assert_not_called()
+
+    def test_full_catalog_refresh_requires_auth(self):
+        state.enable_auth = True
+        with mock.patch("ghc_api.copilot.models.fetch_models") as fetch:
+            for path in ("/v1/models/full/refresh", "/models/full/refresh"):
+                with self.subTest(path=path):
+                    self.assertEqual(self.client.post(path).status_code, 401)
+        fetch.assert_not_called()

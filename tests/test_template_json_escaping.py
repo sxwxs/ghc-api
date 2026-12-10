@@ -24,8 +24,9 @@ class TemplateJsonEscapingTest(unittest.TestCase):
     def test_highlighters_escape_before_building_html(self):
         for template, name in HIGHLIGHTERS.items():
             source = (ROOT / template).read_text(encoding="utf-8")
+            # The body ends at the first closing brace indented like the function.
             match = re.search(
-                rf"function {name}\(json\)[\s\S]*?\n        \}}", source
+                rf"^([ \t]*)function {name}\(json\)[\s\S]*?\n\1\}}", source, re.MULTILINE
             )
             self.assertIsNotNone(match, f"{name}() not found in {template}")
             body = match.group(0)

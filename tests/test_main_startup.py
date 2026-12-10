@@ -107,14 +107,14 @@ def test_first_run_generates_and_opens_config_before_starting(startup_env, edito
 def test_generate_config_file_never_opens_an_editor(tmp_path, monkeypatch):
     """Only the CLI opens the editor; any other caller (tests included) must
     not block on Notepad."""
-    from ghc_api import settings as generate_config
+    from ghc_api import settings
 
     monkeypatch.setenv("GHC_API_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setattr(generate_config.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(settings.platform, "system", lambda: "Windows")
     shell = mock.Mock(return_value=0)
-    monkeypatch.setattr(generate_config.os, "system", shell)
+    monkeypatch.setattr(settings.os, "system", shell)
 
-    assert generate_config.generate_config_file() == str(tmp_path / "config.yaml")
+    assert settings.generate_config_file() == str(tmp_path / "config.yaml")
     shell.assert_not_called()
 
 

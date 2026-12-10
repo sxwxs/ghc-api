@@ -1,5 +1,6 @@
 """Helpers shared by tests (import as ``from support import ...``)."""
 
+import json
 import sys
 from unittest import mock
 
@@ -44,3 +45,41 @@ class isolated_request_cache:
     def __exit__(self, *exc):
         self.stop()
         return False
+
+
+def recent_records(limit, cache=None):
+    """Full logged records (bodies and sidecars) of the newest requests in ``cache``
+    (the global request cache by default)."""
+    if cache is None:
+        from ghc_api.storage.cache import cache
+    return [cache.get_record(entry["id"]) for entry in cache.get_recent_requests(limit)]
+
+
+class FakeResponse:
+    """A ``requests.Response`` stand-in: JSON ``payload`` or raw ``content``, SSE ``lines``."""
+
+    def __init__(self, status_code=200, payload=None, headers=None, lines=None, content=None):
+        self.status_code = status_code
+        self.ok = status_code < 400
+        self.headers = headers or {"Content-Type": "application/json"}
+        self._payload = payload
+        self._lines = lines or []
+        self.closed = False
+        if content is not None:
+            self.content = content
+        elif payload is None:
+            self.content = b""
+        else:
+            self.content = json.dumps(payload).encode("utf-8")
+        self.text = self.content.decode("utf-8", errors="replace")
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("not json")
+        return self._payload
+
+    def iter_lines(self):
+        return iter(self._lines)
+
+    def close(self):
+        self.closed = True

@@ -20,6 +20,7 @@ from unittest import mock
 import requests
 import yaml
 
+from support import FakeResponse
 from ghc_api.app import PROTECTED_PATHS, create_app
 from ghc_api.proxy.client import ProxyRequestError, ProxyRuntime
 from ghc_api.proxy.config import ProxyConfigError, ProxyRegistry, parse_proxy_config
@@ -65,34 +66,6 @@ def quota_output(batches):
         stdout=json.dumps({"batches": batches}),
         stderr="",
     )
-
-
-class FakeResponse:
-    def __init__(self, status_code=200, payload=None, headers=None, lines=None, content=None):
-        self.status_code = status_code
-        self.ok = status_code < 400
-        self.headers = headers or {"Content-Type": "application/json"}
-        self._payload = payload
-        self._lines = lines or []
-        self.closed = False
-        if content is not None:
-            self.content = content
-        elif payload is None:
-            self.content = b""
-        else:
-            self.content = json.dumps(payload).encode("utf-8")
-        self.text = self.content.decode("utf-8", errors="replace")
-
-    def json(self):
-        if self._payload is None:
-            raise ValueError("not json")
-        return self._payload
-
-    def iter_lines(self):
-        return iter(self._lines)
-
-    def close(self):
-        self.closed = True
 
 
 class QuotaConfigTest(unittest.TestCase):

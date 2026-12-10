@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from support import recent_records
 from ghc_api.search.anysearch import client as anysearch
 from ghc_api.app import create_app, PROTECTED_PATHS
 from ghc_api.auth.registry import AuthResult, extract_token
@@ -13,10 +14,6 @@ from ghc_api.storage.cache import cache
 from ghc_api.analytics.counters import counters
 from ghc_api.state import state
 
-
-def recent_records(limit):
-    """Full logged records (bodies and sidecars) of the newest cached requests."""
-    return [cache.get_record(entry["id"]) for entry in cache.get_recent_requests(limit)]
 
 ID = "7d6f4e91-2a83-4c5b-9f10-6e8a3d27b541"
 SECRET = "PRIVATE-CREDENTIAL-NEVER-RETAIN"
