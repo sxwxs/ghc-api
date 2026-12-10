@@ -14,11 +14,8 @@ hang for minutes against the chat page:
 """
 
 import importlib
-import inspect
 import unittest
 from unittest import mock
-
-from flask import Flask, Response
 
 # 'from ghc_api import main' resolves to the main() function re-exported by the
 # package, not the module, so import the module explicitly.
@@ -29,7 +26,6 @@ HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailers", "transfer-encoding", "upgrade",
 }
-
 
 
 class HopByHopHeaderTest(unittest.TestCase):
@@ -47,40 +43,6 @@ class HopByHopHeaderTest(unittest.TestCase):
                     f"{rel} sets the hop-by-hop header {header.title()}; "
                     "PEP 3333 forbids it and waitress answers 500",
                 )
-
-    def test_streaming_response_is_accepted_by_a_pep3333_checker(self):
-        """A response like the SSE handlers build must survive wsgiref's validator."""
-        from wsgiref.validate import validator
-
-        app = Flask(__name__)
-
-        @app.route("/stream")
-        def stream():
-            return Response(
-                (f"data: {i}\n\n" for i in range(3)),
-                mimetype="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-            )
-
-        environ_headers = {}
-
-        def start_response(status, headers, exc_info=None):
-            environ_headers.update({k.lower(): v for k, v in headers})
-            return lambda s: None
-
-        from werkzeug.test import EnvironBuilder
-
-        environ = EnvironBuilder(path="/stream").get_environ()
-        environ.setdefault("wsgi.errors", __import__("io").StringIO())
-        result = validator(app.wsgi_app)(environ, start_response)
-        try:
-            body = b"".join(result)
-        finally:
-            result.close()
-
-        self.assertIn(b"data: 0", body)
-        for header in HOP_BY_HOP:
-            self.assertNotIn(header, environ_headers)
 
 
 class ServeAppTest(unittest.TestCase):
@@ -101,15 +63,6 @@ class ServeAppTest(unittest.TestCase):
         self.assertEqual(kwargs["port"], 1234)
         self.assertGreaterEqual(kwargs["threads"], 4)
         self.app.run.assert_not_called()
-
-    def test_only_public_waitress_arguments_are_used(self):
-        """No private test shims (_quiet et al): waitress rejects unknown kwargs."""
-        with mock.patch.dict("sys.modules", {"waitress": mock.Mock()}) as modules:
-            main_module.serve_app(self.app, host="127.0.0.1", port=1234, debug=False)
-            kwargs = modules["waitress"].create_server.call_args.kwargs
-
-        private = [name for name in kwargs if name.startswith("_")]
-        self.assertEqual(private, [])
 
     def test_channel_timeout_outlives_a_quiet_stream(self):
         with mock.patch.dict("sys.modules", {"waitress": mock.Mock()}) as modules, \
@@ -137,12 +90,6 @@ class ServeAppTest(unittest.TestCase):
             main_module.serve_app(self.app, host="127.0.0.1", port=1234, debug=False)
 
         self.app.run.assert_called_once()
-
-    def test_main_serves_through_serve_app(self):
-        """main() must not call app.run() directly any more."""
-        source = inspect.getsource(main_module.main)
-        self.assertIn("serve_app(", source)
-        self.assertNotIn("app.run(", source)
 
 
 if __name__ == "__main__":

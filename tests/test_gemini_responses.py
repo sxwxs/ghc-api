@@ -14,7 +14,6 @@ from ghc_api.app import create_app
 from ghc_api.storage.cache import RequestCache
 from ghc_api.llm.paths.responses_direct import handler as responses_direct_path
 from ghc_api.llm.routes import responses as responses_route
-from ghc_api.llm.common import sse as base
 from ghc_api.state import state
 
 

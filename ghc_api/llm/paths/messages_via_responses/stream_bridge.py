@@ -208,10 +208,6 @@ class ResponsesAnthropicEventTranslator:
         return self.states[index]
 
     @staticmethod
-    def _item_type(item: Any) -> str:
-        return str(item.get("type") or "") if isinstance(item, dict) else ""
-
-    @staticmethod
     def _content_index(event: Dict[str, Any]) -> Optional[int]:
         value = event.get("content_index", 0)
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:

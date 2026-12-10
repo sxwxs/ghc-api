@@ -461,14 +461,6 @@ def _load_meta(request_path: Path) -> Dict[str, Any]:
     return meta
 
 
-def _write_index_rows(file, rows: Iterable[Dict[str, Any]]) -> int:
-    count = 0
-    for row in rows:
-        file.write(json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n")
-        count += 1
-    return count
-
-
 def _scan_to_sidecar(
     request_path: Path,
     start_offset: int,

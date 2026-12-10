@@ -7,7 +7,7 @@ production data. Every test therefore runs against a throwaway config dir.
 Tests that need their own location still override GHC_API_CONFIG_DIR locally.
 
 Tests also must never reach the network. Upstream calls are stubbed by
-patching ``ghc_api.lib.upstream``; a patch that silently stops applying (for
+patching ``ghc_api.copilot.upstream``; a patch that silently stops applying (for
 example after code moves to another module) would otherwise turn into a real
 request to GitHub. ``block_network`` turns that into a test failure.
 """
@@ -77,5 +77,5 @@ def block_network():
         pytest.fail(
             "Test tried to open network connection(s) to "
             + ", ".join(repr(a) for a in attempts)
-            + ". Stub the upstream call (see ghc_api.lib.upstream)."
+            + ". Stub the upstream call (see ghc_api.copilot.upstream)."
         )

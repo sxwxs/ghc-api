@@ -31,9 +31,6 @@ from ..paths.chat_via_responses.handler import (
 chat_bp = Blueprint("chat", __name__)
 
 
-# Chat <-> Responses bridge and path handlers live in their dedicated modules.
-
-
 def _model_supported_endpoints(model_id: str) -> list:
     if not state.models or not state.models.get("data"):
         return []

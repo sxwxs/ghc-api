@@ -122,13 +122,11 @@ class ChatViaResponsesHandler(PathHandler):
         return stream_chat_via_responses(
             response=response,
             request_id=ctx.request_id,
-            request_body=ctx.extra.get("request_body", ""),
             request_size=prepared.request_size,
             start_time=ctx.start_time,
             original_model=ctx.original_model,
             translated_model=ctx.translated_model,
             chat_payload=ctx.payload,
-            responses_payload=prepared.meta["responses_payload"],
             original_request_body=ctx.original_request_body,
             request_headers=ctx.request_headers,
             client_ip=ctx.client_ip,
@@ -139,13 +137,11 @@ class ChatViaResponsesHandler(PathHandler):
 def stream_chat_via_responses(
     response: requests.Response,
     request_id: str,
-    request_body: Any,
     request_size: int,
     start_time: float,
     original_model: str,
     translated_model: str,
     chat_payload: Dict,
-    responses_payload: Dict,
     original_request_body: Dict = None,
     request_headers: Dict = None,
     client_ip: str = None,
@@ -290,7 +286,7 @@ def handle_chat_via_responses(
     client_ip: str = None,
     user_id: str = "anonymous",
 ) -> Any:
-    """Entry point matching the legacy route signature."""
+    """Run one Chat Completions request through the Responses path handler."""
     ctx = RequestContext(
         request_id=request_id,
         start_time=start_time,

@@ -34,9 +34,6 @@ from ..paths.responses_via_chat import (
 responses_bp = Blueprint("responses", __name__)
 
 
-# Chat <-> Responses bridge and path handlers live in their dedicated modules.
-
-
 def select_path(translated_model: str) -> Optional[str]:
     """Pick the upstream path for ``/v1/responses``: ``direct``, ``via_chat``, or ``None``."""
     if supports_responses_api(translated_model):

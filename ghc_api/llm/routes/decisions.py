@@ -19,9 +19,6 @@ from ..common.responses_payload import responses_usage_counts
 decisions_bp = Blueprint("decisions", __name__)
 
 
-# Chat <-> Responses bridge and path handlers live in their dedicated modules.
-
-
 def _invalid_request(message: str, code: str, param: str = None, status: int = 400):
     error = {"message": message, "type": "invalid_request_error", "code": code}
     if param:

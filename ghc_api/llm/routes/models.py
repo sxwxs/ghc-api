@@ -12,9 +12,6 @@ from ...state import state
 models_bp = Blueprint("models", __name__)
 
 
-# Chat <-> Responses bridge and path handlers live in their dedicated modules.
-
-
 def _public_model_data(model: Dict) -> Dict:
     return {
         "id": model["id"],

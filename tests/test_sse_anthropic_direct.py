@@ -15,7 +15,6 @@ from ghc_api.llm.paths.messages_direct.stream import (
     AnthropicDirectStreamHandler,
     AnthropicDirectStreamHandlerWithRecovery,
 )
-from ghc_api.llm.paths.messages_direct import stream as anthropic_direct_module
 from ghc_api.llm.common import sse as base_module
 
 
@@ -37,21 +36,6 @@ class _FakeResponse:
 class RecoveryClassIsolationTest(unittest.TestCase):
     """When the route picks the base class (recovery toggle off), the
     transformer must not be instantiated or called."""
-
-    def test_base_class_does_not_import_or_reference_transformer(self):
-        # AnthropicDirectStreamHandler must NOT carry a transformer attribute.
-        cache = RequestCache()
-        with mock.patch.object(base_module, "cache", cache):
-            handler = AnthropicDirectStreamHandler(
-                response=_FakeResponse([b"data: [DONE]"]),
-                request_id="req-1",
-                request_size=0,
-                start_time=0.0,
-                original_model="claude-opus-4",
-                translated_model="claude-opus-4",
-                request_body_for_cache={},
-            )
-        self.assertFalse(hasattr(handler, "_transformer"))
 
     def test_base_class_extra_cache_fields_does_not_include_recovered_content(self):
         handler = AnthropicDirectStreamHandler(

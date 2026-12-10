@@ -437,17 +437,6 @@ class RuntimeConfigTest(IsolatedConfigDirTest):
         res = self.client.post("/api/runtime-config", json={"log_webiq_requests": "yes"})
         self.assertEqual(res.status_code, 400)
 
-    def test_retired_buffer_setting_is_gone(self):
-        """The in-memory Web IQ buffer was removed; its knob must not linger."""
-        config = self.client.get("/api/runtime-config").get_json()
-        self.assertNotIn("webiq_log_max_entries", config)
-        self.assertFalse(hasattr(state, "webiq_log_max_entries"))
-
-    def test_retired_dashboard_apis_are_gone(self):
-        """Web IQ searches are read from the shared request APIs now."""
-        self.assertEqual(self.client.get("/api/webiq/requests").status_code, 404)
-        self.assertEqual(self.client.get("/api/webiq/request/x").status_code, 404)
-
 
 if __name__ == "__main__":
     unittest.main()

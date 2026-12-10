@@ -409,7 +409,7 @@ class RequestCache:
         totals["bytes_received"] += bytes_received
 
     def add_request(self, request_id: str, data: Dict) -> None:
-        """Add a request to the cache (legacy method for backwards compatibility)"""
+        """Record a finished request, starting it first if it was never started."""
         # Check if request already exists (started with start_request)
         with self.lock:
             exists = request_id in self.cache
@@ -417,7 +417,7 @@ class RequestCache:
         if exists:
             self.complete_request(request_id, data)
         else:
-            # Legacy path: create and complete in one step
+            # Not started with start_request: create and complete in one step.
             self.start_request(request_id, data)
             self.complete_request(request_id, data)
 
@@ -495,26 +495,8 @@ class RequestCache:
                 "endpoint_stats": dict(self.user_endpoint_stats.get(user_id, {})),
             }
 
-    def get_model_token_snapshot(self) -> Dict[str, Dict[str, int]]:
-        """Get a thread-safe snapshot of model token counters (global)."""
-        with self.lock:
-            return {
-                model: {
-                    "request_count": int(stats.get("request_count", 0)),
-                    "input_tokens": int(stats.get("input_tokens", 0)),
-                    "output_tokens": int(stats.get("output_tokens", 0)),
-                    "cache_creation_input_tokens": int(stats.get("cache_creation_input_tokens", 0)),
-                    "cache_read_input_tokens": int(stats.get("cache_read_input_tokens", 0)),
-                    "bytes_sent": int(stats.get("bytes_sent", 0)),
-                    "bytes_received": int(stats.get("bytes_received", 0)),
-                }
-                for model, stats in self.model_stats.items()
-            }
-
     def get_user_model_token_snapshot(self) -> Dict[Tuple[str, str], Dict[str, int]]:
-        """Get a thread-safe snapshot of token counters keyed by (user_id, model).
-
-        Used by the token-usage reporter to produce per-user JSONL deltas."""
+        """Get a thread-safe snapshot of token counters keyed by (user_id, model)."""
         with self.lock:
             snapshot: Dict[Tuple[str, str], Dict[str, int]] = {}
             for user_id, models in self.user_model_stats.items():

@@ -113,20 +113,6 @@ class ProxyAffinityStore:
                 except OSError as exc:
                     print(f"[Configured Proxy] Failed to persist affinity state: {exc}")
 
-    def clear(self, key: str, persist: bool) -> None:
-        self._ensure_loaded()
-        with self._lock:
-            if key not in self._tokens:
-                return
-            was_persistent = key in self._persistent_keys
-            self._tokens.pop(key, None)
-            self._persistent_keys.discard(key)
-            if persist or was_persistent:
-                try:
-                    self._write_locked()
-                except OSError as exc:
-                    print(f"[Configured Proxy] Failed to persist affinity state: {exc}")
-
     def discovery_lock(self, key: str) -> threading.Lock:
         with self._lock:
             lock = self._discovery_locks.get(key)

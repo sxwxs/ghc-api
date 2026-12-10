@@ -50,7 +50,6 @@ def test_unknown_key_warns_without_failing():
 
 def test_validation_error_leaves_state_untouched():
     fresh = State()
-    fresh.port_sentinel = "unchanged"
     with pytest.raises(ValueError):
         settings.load_into_state(
             {"enable_auth": True, "max_connection_retries": "not-an-int"},

@@ -3,7 +3,7 @@
 Serves ``POST /v1/responses`` for Gemini models that Copilot exposes only
 through ``/chat/completions``. Translates via ``bridge``
 and reuses the Responses streaming/retry/keepalive pipeline from
-:class:`ghc_api.paths.responses_direct.ResponsesDirectHandler`.
+:class:`ghc_api.llm.paths.responses_direct.handler.ResponsesDirectHandler`.
 """
 
 from __future__ import annotations
