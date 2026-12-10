@@ -250,14 +250,12 @@ def test_malformed_success_is_recorded_as_error_without_rewriting_native_respons
     assert recent_records(1)[0]['state'] == 'error'
 
 
-def test_endpoint_allowlist_and_extract_timeout(env):
+def test_endpoint_allowlist_and_extract_timeout(env, monkeypatch):
     _, post, get, _ = env
     with pytest.raises(ValueError): anysearch.endpoint_for(state, '/v1/arbitrary')
     result = anysearch.request_api(b'{}', state, api_path='/v1/arbitrary', local_request_id=ID)
     assert result.status_code == 503
     post.assert_not_called(); get.assert_not_called()
-    anysearch.apply_config({'anysearch_extract_timeout': 90}, state)
+    monkeypatch.setattr(state, 'anysearch_extract_timeout', 90)
     anysearch.request_api(b'{}', state, api_path=anysearch.EXTRACT_PATH, local_request_id=ID)
     assert post.call_args.kwargs['timeout'] == 90
-    for value in (0, True, '60'):
-        with pytest.raises(ValueError): anysearch.apply_config({'anysearch_extract_timeout': value}, state)

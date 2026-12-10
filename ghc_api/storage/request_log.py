@@ -32,16 +32,14 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from ..settings import get_config_dir
+from ..settings import DEFAULT_RETENTION_DAYS, LEGACY_SAVE_KEY, get_config_dir
 from .file_logging import append_jsonl_line
 
 
-DEFAULT_RETENTION_DAYS = 7
 # Expired daily files wait this many days in requests/.trash/ before deletion.
 TRASH_DAYS = 7
 TRASH_DIR = ".trash"
 RETENTION_KEY = "request_log_retention_days"
-LEGACY_SAVE_KEY = "save_request_to_file"
 
 
 class RequestLogError(Exception):

@@ -6,6 +6,7 @@ from unittest import mock
 
 import pytest
 
+from ghc_api.copilot import models as copilot_models
 from ghc_api.state import state
 
 # ghc_api re-exports the main() function, so import the module explicitly.
@@ -34,10 +35,9 @@ def startup_env(tmp_path, monkeypatch, editor_calls):
     monkeypatch.setattr(main_module, "print_model_mappings", lambda: None)
 
     # Keep process-wide singletons out of these tests so they cannot leak into
-    # (or depend on) unrelated tests.
-    monkeypatch.setattr(main_module, "apply_upstream_config", lambda config: None)
-    monkeypatch.setattr(main_module, "model_mappings", mock.MagicMock())
-    monkeypatch.setattr(main_module, "chat_completions_model_support", mock.MagicMock())
+    # (or depend on) unrelated tests; ``state`` is restored below.
+    monkeypatch.setattr(copilot_models, "model_mappings", mock.MagicMock())
+    monkeypatch.setattr(copilot_models, "chat_completions_model_support", mock.MagicMock())
     monkeypatch.setattr(main_module.request_log, "cleanup_enabled", False)
 
     state_snapshot = {

@@ -701,14 +701,7 @@ def _is_known_key(key: str) -> bool:
     return key.startswith("anthropic_responses_replay_")
 
 
-def load_into_state(
-    config: Mapping[str, Any],
-    target: Any,
-    *,
-    apply_upstream: Optional[Callable[[Mapping[str, Any]], None]] = None,
-    mappings_target: Any = None,
-    endpoint_support_target: Any = None,
-) -> LoadedConfig:
+def load_into_state(config: Mapping[str, Any], target: Any) -> LoadedConfig:
     """Validate ``config`` completely, then apply it to ``target`` and singletons.
 
     Nothing is mutated on ``target`` until every value passes validation, so a
@@ -751,9 +744,7 @@ def load_into_state(
         "model_mappings", "chat_completions_model_support",
         "request_log_retention_days",
         "enable_webiq",
-        "enable_anysearch", "anysearch_api_key", "anysearch_api_key_file",
-        "anysearch_base_url", "anysearch_timeout", "anysearch_extract_timeout",
-        "log_anysearch_requests",
+        "anysearch_api_key", "anysearch_api_key_file",
     }
     for spec in SETTINGS:
         if spec.key in special_keys:
@@ -806,21 +797,9 @@ def load_into_state(
             "route all services to the same upstream."
         )
 
-    # --- AnySearch (validated on a scratch object first so nothing leaks on error) ---
-    anysearch_probe = type("_AnySearchProbe", (), {
-        "enable_anysearch": getattr(target, "enable_anysearch", False),
-        "anysearch_api_key": getattr(target, "anysearch_api_key", ""),
-        "anysearch_base_url": getattr(target, "anysearch_base_url", "https://api.anysearch.com"),
-        "anysearch_timeout": getattr(target, "anysearch_timeout", 30),
-        "anysearch_extract_timeout": getattr(target, "anysearch_extract_timeout", 60),
-        "log_anysearch_requests": getattr(target, "log_anysearch_requests", True),
-    })()
-    anysearch.apply_config(dict(config), anysearch_probe)
-    for attr in (
-        "enable_anysearch", "anysearch_api_key", "anysearch_base_url",
-        "anysearch_timeout", "anysearch_extract_timeout", "log_anysearch_requests",
-    ):
-        staged[attr] = getattr(anysearch_probe, attr)
+    # --- AnySearch API key (inline or from a private file) ---
+    if "anysearch_api_key" in config or "anysearch_api_key_file" in config:
+        staged["anysearch_api_key"] = anysearch.load_api_key(config)
 
     # --- Model mappings & chat completions support ---
     if "model_mappings" in config:
@@ -835,17 +814,10 @@ def load_into_state(
     else:
         validated_support = copy.deepcopy(DEFAULT_CHAT_COMPLETIONS_MODEL_SUPPORT)
 
-    # --- Upstream settings (validated before commit; custom hook for tests) ---
-    if apply_upstream is None:
-        upstream_staged = {
-            SETTINGS_BY_KEY[k].target_attr: SETTINGS_BY_KEY[k].validator(
-                config.get(k, SETTINGS_BY_KEY[k].default), k
-            )
-            for k in ("account_type", "github_api_base_url", "copilot_api_base_url")
-        }
-        staged.update(upstream_staged)
-    else:
-        apply_upstream(config)
+    # --- Upstream settings (defaults apply when a key is absent) ---
+    for k in ("account_type", "github_api_base_url", "copilot_api_base_url"):
+        spec = SETTINGS_BY_KEY[k]
+        staged[spec.target_attr] = spec.validator(config.get(k, spec.default), k)
 
     # --- Commit everything now that validation succeeded ---
     for attr, value in staged.items():
@@ -853,10 +825,8 @@ def load_into_state(
 
     from .copilot.models import chat_completions_model_support, model_mappings
 
-    m_target = model_mappings if mappings_target is None else mappings_target
-    m_target.load_from_config({"model_mappings": validated_mappings})
-    s_target = chat_completions_model_support if endpoint_support_target is None else endpoint_support_target
-    s_target.load_from_config({"chat_completions_model_support": validated_support})
+    model_mappings.load_from_config({"model_mappings": validated_mappings})
+    chat_completions_model_support.load_from_config({"chat_completions_model_support": validated_support})
 
     all_warnings = banner_warnings + warnings
     return LoadedConfig(host=host, port=port, debug=debug, warnings=all_warnings)

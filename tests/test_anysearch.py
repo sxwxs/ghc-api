@@ -8,6 +8,8 @@ from uuid import UUID
 import pytest
 import requests
 
+from ghc_api import settings as ghc_settings
+from ghc_api.copilot import models as copilot_models
 from ghc_api.search.anysearch import client as anysearch
 from ghc_api.app import PROTECTED_PATHS, create_app
 from ghc_api.auth.registry import AuthResult
@@ -239,12 +241,24 @@ def test_log_failure_does_not_break_search(env, monkeypatch):
     assert client.post("/v1/search", json={"query": "q"}).status_code == 200
 
 
-def test_config_private_file_and_base_prefix(tmp_path):
+@pytest.fixture
+def load_config(monkeypatch):
+    """Run ``settings.load_into_state`` on a fresh target, keeping the global model singletons untouched."""
+    monkeypatch.setattr(copilot_models, "model_mappings", Mock())
+    monkeypatch.setattr(copilot_models, "chat_completions_model_support", Mock())
+
+    def load(config):
+        target = settings()
+        ghc_settings.load_into_state(config, target)
+        return target
+    return load
+
+
+def test_config_private_file_and_base_prefix(tmp_path, load_config):
     key_file = tmp_path / "key"
     key_file.write_text("test-key\n")
-    target = settings()
-    anysearch.apply_config({"anysearch_api_key_file": str(key_file),
-                           "anysearch_base_url": "http://127.0.0.1:9000/root/"}, target)
+    target = load_config({"anysearch_api_key_file": str(key_file),
+                          "anysearch_base_url": "http://127.0.0.1:9000/root/"})
     assert target.anysearch_api_key == "test-key"
     assert anysearch.endpoint_for(target) == "http://127.0.0.1:9000/root/v1/search"
 
@@ -252,6 +266,7 @@ def test_config_private_file_and_base_prefix(tmp_path):
 @pytest.mark.parametrize("config", [
     {"enable_anysearch": "false"}, {"log_anysearch_requests": 1},
     {"anysearch_timeout": 0}, {"anysearch_timeout": True}, {"anysearch_timeout": 2.5},
+    {"anysearch_extract_timeout": 0}, {"anysearch_extract_timeout": "60"},
     {"anysearch_base_url": "https://user:secret@example.com"},
     {"anysearch_base_url": "https://example.com?api_key=secret"},
     {"anysearch_base_url": "file:///tmp/search"}, {"anysearch_base_url": 123},
@@ -260,12 +275,12 @@ def test_config_private_file_and_base_prefix(tmp_path):
     {"anysearch_api_key": "key", "anysearch_api_key_file": "somewhere"},
     {"anysearch_api_key_file": "/no-such-anysearch-key-file"},
 ])
-def test_invalid_config_is_rejected(config):
+def test_invalid_config_is_rejected(config, load_config):
     with pytest.raises(ValueError):
-        anysearch.apply_config(config, settings())
+        load_config(config)
 
 
-def test_generated_config_has_safe_defaults(tmp_path, monkeypatch):
+def test_generated_config_has_safe_defaults(tmp_path, monkeypatch, load_config):
     import yaml
     from ghc_api.settings import generate_config_file
 
@@ -274,9 +289,7 @@ def test_generated_config_has_safe_defaults(tmp_path, monkeypatch):
     config = yaml.safe_load((tmp_path / "config.yaml").read_text())
     assert config["enable_anysearch"] is False
     assert config["anysearch_api_key"] == config["anysearch_api_key_file"] == ""
-    target = settings()
-    anysearch.apply_config(config, target)
-    assert not anysearch.is_configured(target)
+    assert not anysearch.is_configured(load_config(config))
 
 
 def test_search_schema_supports_discovered_capability_parameters():

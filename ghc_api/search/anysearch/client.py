@@ -116,45 +116,29 @@ def endpoint_for(settings: Any, api_path: str = SEARCH_PATH) -> str:
     return base.rstrip("/") + api_path
 
 
-def apply_config(config: dict, settings: Any) -> None:
-    """Validate startup config, optionally loading the key from a private file."""
-    for name in ("enable_anysearch", "log_anysearch_requests"):
-        if name in config:
-            if not isinstance(config[name], bool):
-                raise ValueError(f"{name} must be a boolean")
-            setattr(settings, name, config[name])
-    for name in ("anysearch_timeout", "anysearch_extract_timeout"):
-        if name in config:
-            timeout = config[name]
-            if type(timeout) is not int or timeout < 1:
-                raise ValueError(f"{name} must be a positive integer")
-            setattr(settings, name, timeout)
-    if "anysearch_base_url" in config:
-        base = config["anysearch_base_url"]
-        if not isinstance(base, str):
-            raise ValueError("anysearch_base_url must be a string")
-        settings.anysearch_base_url = base
-    endpoint_for(settings)
+def load_api_key(config: dict) -> str:
+    """Return the API key from ``anysearch_api_key`` or the private ``anysearch_api_key_file``.
 
-    if "anysearch_api_key" in config or "anysearch_api_key_file" in config:
-        key = config.get("anysearch_api_key", "")
-        key_file = config.get("anysearch_api_key_file", "")
-        key = "" if key is None else key
-        key_file = "" if key_file is None else key_file
-        if not isinstance(key, str) or not isinstance(key_file, str):
-            raise ValueError("anysearch_api_key and anysearch_api_key_file must be strings")
-        if key and key_file:
-            raise ValueError("Configure only one of anysearch_api_key and anysearch_api_key_file")
-        if key_file:
-            try:
-                key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
-            except (OSError, ValueError):
-                raise ValueError("Cannot read anysearch_api_key_file") from None
-            if not key:
-                raise ValueError("anysearch_api_key_file is empty")
-        if key and (not key.isascii() or any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in key)):
-            raise ValueError("anysearch_api_key must be a single ASCII token")
-        settings.anysearch_api_key = key
+    The other AnySearch keys are validated by their ``Setting`` in ``ghc_api.settings``.
+    """
+    key = config.get("anysearch_api_key", "")
+    key_file = config.get("anysearch_api_key_file", "")
+    key = "" if key is None else key
+    key_file = "" if key_file is None else key_file
+    if not isinstance(key, str) or not isinstance(key_file, str):
+        raise ValueError("anysearch_api_key and anysearch_api_key_file must be strings")
+    if key and key_file:
+        raise ValueError("Configure only one of anysearch_api_key and anysearch_api_key_file")
+    if key_file:
+        try:
+            key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            raise ValueError("Cannot read anysearch_api_key_file") from None
+        if not key:
+            raise ValueError("anysearch_api_key_file is empty")
+    if key and (not key.isascii() or any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in key)):
+        raise ValueError("anysearch_api_key must be a single ASCII token")
+    return key
 
 
 def decode_body(raw: bytes) -> Any:

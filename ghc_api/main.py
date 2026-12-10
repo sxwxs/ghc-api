@@ -21,12 +21,7 @@ import yaml
 from . import __version__, settings
 from .agent.config_sync import print_sync_diff_status
 from .app import create_app, initialize_app
-from .copilot.models import (
-    chat_completions_model_support,
-    model_mappings,
-    print_available_models,
-    print_model_mappings,
-)
+from .copilot.models import print_available_models, print_model_mappings
 from .copilot.token_manager import (
     authenticate_github_device_flow,
     delete_github_token_file,
@@ -187,13 +182,7 @@ def main():
 
     try:
         config = load_config(config_path)
-        loaded = settings.load_into_state(
-            config,
-            state,
-            apply_upstream=apply_upstream_config,
-            mappings_target=model_mappings,
-            endpoint_support_target=chat_completions_model_support,
-        )
+        loaded = settings.load_into_state(config, state)
         host = loaded.host
         port = loaded.port
         debug = loaded.debug
