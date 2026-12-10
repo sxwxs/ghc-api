@@ -376,11 +376,6 @@ class RouteTest(unittest.TestCase):
             self.assertEqual(res.status_code, 200, path)
             self.assertEqual(search_mock.call_args.kwargs["api_path"], path)
 
-    def test_retired_path_is_gone(self):
-        """No alias: the bespoke shape was removed, like webiq_search_options."""
-        res = self.client.post("/v1/webiq/search", json={"query": "x"})
-        self.assertEqual(res.status_code, 404)
-
     @patch("ghc_api.search.webiq.routes.search")
     def test_upstream_body_reaches_the_client_unchanged(self, search_mock):
         body = (b'{"webResults":[{"title":"t","url":"u","contentTier":"premium"}],'

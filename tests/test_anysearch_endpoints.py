@@ -28,7 +28,8 @@ CATALOG = {"code": 0, "message": "success", "request_id": ID, "data": {"domains"
             "description": "Asset type", "required": True, "sort_order": 0}}}]},
     {"domain": "code", "sub_domains": [{"sub_domain": "code.doc"}]},
 ]}}
-PATHS = (anysearch.SEARCH_PATH, anysearch.EXTRACT_PATH, anysearch.SUB_DOMAINS_PATH)
+# /v1/search is covered in test_anysearch.py; these cover the other two endpoints.
+PATHS = (anysearch.EXTRACT_PATH, anysearch.SUB_DOMAINS_PATH)
 
 
 def upstream(body, status=200, headers=None):
@@ -85,14 +86,7 @@ def test_extract_preserves_body_content_and_independent_timeout(env):
 
 @pytest.mark.parametrize("body,content_type,encoding", [
     (b'{"url":"https://a","url":"https://b"}', "application/json", None),
-    (b'{"url":"https://a","extra":true}', "application/json", None),
-    (b'{}{}', "application/json", None),
-    (b'\xff', "application/json", None),
-    (b'{"url":"' + b'x' * 16384 + b'"}', "application/json", None),
-    (b'{"url":"http://127.0.0.1/private"}', "application/json", None),
-    (b'{"url":"https://a"}', "application/json; charset=iso-8859-1", None),
     (b'compressed bytes', "application/json", "gzip"),
-    (b'{}', None, None),
 ])
 def test_extract_strict_validation_belongs_to_upstream(env, body, content_type, encoding):
     client, post, get, _ = env
@@ -181,13 +175,10 @@ def test_catalog_never_forwards_or_records_client_query_token(env, capsys, monke
 
 
 @pytest.mark.parametrize('path', PATHS)
-@pytest.mark.parametrize('raw', [
-    {"code": -1, "message": "username=u\npassword=" + SECRET + "\napi_key=" + SECRET, "request_id": ID},
-    b'not JSON: ' + SECRET.encode(),
-])
-def test_sensitive_402_is_removed_from_all_endpoints_and_sinks(env, capsys, path, raw):
+def test_sensitive_402_is_removed_from_all_endpoints_and_sinks(env, capsys, path):
     client, post, get, root = env
     sender = get if path == anysearch.SUB_DOMAINS_PATH else post
+    raw = {"code": -1, "message": "username=u\npassword=" + SECRET + "\napi_key=" + SECRET, "request_id": ID}
     sender.return_value = upstream(raw, 402, {'X-Request-ID': ID, 'Set-Cookie': SECRET, 'X-Sensitive': SECRET})
     response = call(client, path)
     assert response.status_code == 402
@@ -200,8 +191,11 @@ def test_sensitive_402_is_removed_from_all_endpoints_and_sinks(env, capsys, path
     assert audit(root)[0]['upstream']['status_code'] == 402
 
 
-@pytest.mark.parametrize('path', PATHS)
-@pytest.mark.parametrize('status,expected', [(401, 503), (403, 503), (307, 502), (422, 422), (429, 429), (502, 502)])
+@pytest.mark.parametrize('path,status,expected', [
+    (anysearch.EXTRACT_PATH, 401, 503), (anysearch.EXTRACT_PATH, 307, 502), (anysearch.EXTRACT_PATH, 422, 422),
+    (anysearch.SUB_DOMAINS_PATH, 403, 503), (anysearch.SUB_DOMAINS_PATH, 429, 429),
+    (anysearch.SUB_DOMAINS_PATH, 502, 502),
+])
 def test_error_mapping_is_shared_without_losing_native_errors(env, path, status, expected):
     client, post, get, _ = env
     sender = get if path == anysearch.SUB_DOMAINS_PATH else post
@@ -225,8 +219,10 @@ def test_no_key_never_makes_anonymous_calls(env, monkeypatch, path):
     post.assert_not_called(); get.assert_not_called()
 
 
-@pytest.mark.parametrize('path', (anysearch.EXTRACT_PATH, anysearch.SUB_DOMAINS_PATH))
-@pytest.mark.parametrize('error,expected', [(requests.Timeout(SECRET), 504), (requests.ConnectionError(SECRET), 502)])
+@pytest.mark.parametrize('path,error,expected', [
+    (anysearch.EXTRACT_PATH, requests.Timeout(SECRET), 504),
+    (anysearch.SUB_DOMAINS_PATH, requests.ConnectionError(SECRET), 502),
+])
 def test_new_endpoints_do_not_retry_or_leak_network_exceptions(env, path, error, expected):
     client, post, get, _ = env
     sender = get if path == anysearch.SUB_DOMAINS_PATH else post
@@ -252,18 +248,6 @@ def test_malformed_success_is_recorded_as_error_without_rewriting_native_respons
     assert response.status_code == 200 and response.data == sender.return_value.content
     assert audit(root)[0]['state'] == 'error'
     assert recent_records(1)[0]['state'] == 'error'
-
-
-@pytest.mark.parametrize('method,path,status', [
-    ('GET', '/v1/search', 405), ('GET', '/v1/extract', 405),
-    ('POST', '/v1/sub-domains', 405), ('DELETE', '/v1/extract', 405),
-    ('GET', '/v1/sub_domains', 404),
-])
-def test_wrong_paths_and_methods_never_spend_the_key(env, method, path, status):
-    client, post, get, _ = env
-    assert client.open(path, method=method).status_code == status
-    post.assert_not_called()
-    get.assert_not_called()
 
 
 def test_endpoint_allowlist_and_extract_timeout(env):

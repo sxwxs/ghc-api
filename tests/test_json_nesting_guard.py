@@ -15,7 +15,6 @@ from unittest import mock
 from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.app import create_app
 from ghc_api.json_guard import MAX_JSON_NESTING_DEPTH, exceeds_max_nesting
-from ghc_api.llm.routes import messages as anthropic_module
 from ghc_api.llm.routes import chat as chat_route
 from ghc_api.storage.cache import cache as request_cache
 from ghc_api.state import state

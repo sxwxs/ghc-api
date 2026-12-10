@@ -65,20 +65,6 @@ def _origin(value):
         return None
 
 
-def apply_copilot_mcp_config(config, target):
-    """Validate configured allowlists before making them effective."""
-    values = {}
-    for key, parse in (("copilot_mcp_allowed_hosts", _authority), ("copilot_mcp_allowed_origins", _origin)):
-        if key not in config:
-            continue
-        entries = config[key]
-        if not isinstance(entries, list) or any(parse(entry) is None for entry in entries):
-            raise ValueError(f"{key} must be a list of valid, explicit {'hosts' if parse is _authority else 'origins'}")
-        values[key] = list(entries)
-    for key, value in values.items():
-        setattr(target, key, value)
-
-
 def _trusted_request():
     host = _authority(request.headers.get("Host"))
     allowed_hosts = (_authority(item) for item in state.copilot_mcp_allowed_hosts)

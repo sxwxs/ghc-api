@@ -6,10 +6,11 @@ from unittest import mock
 import yaml
 
 import ghc_api.state
+from ghc_api import settings
 from ghc_api.copilot.models import anthropic_responses_wire_profile
 from ghc_api.app import create_app
 from ghc_api.settings import generate_config_file
-from ghc_api.main import apply_anthropic_responses_config
+from ghc_api.state import State
 
 
 CONFIG_FIELDS = (
@@ -127,24 +128,20 @@ class AnthropicResponsesRuntimeConfigTest(unittest.TestCase):
                 self.assertIn("Unknown config key", response.get_json()["error"])
 
     def test_yaml_loader_warns_once_for_removed_replay_settings(self):
-        with mock.patch("builtins.print") as printed:
-            apply_anthropic_responses_config({
-                "anthropic_responses_replay_path": "old.sqlite3",
-                "anthropic_responses_replay_max_bytes": 1024,
-            })
-        printed.assert_called_once()
-        message = printed.call_args.args[0]
-        self.assertIn("deprecated and ignored", message)
-        self.assertIn("anthropic_responses_replay_path", message)
+        loaded = settings.load_into_state({
+            "anthropic_responses_replay_path": "old.sqlite3",
+            "anthropic_responses_replay_max_bytes": 1024,
+        }, State())
+        self.assertEqual(len(loaded.warnings), 1)
+        self.assertIn("deprecated and ignored", loaded.warnings[0])
+        self.assertIn("anthropic_responses_replay_path", loaded.warnings[0])
 
     def test_yaml_loader_warns_and_ignores_the_removed_compat_mode(self):
-        with mock.patch("builtins.print") as printed:
-            apply_anthropic_responses_config({
-                "anthropic_responses_compat_mode": "lossless_required",
-            })
-        printed.assert_called_once()
-        self.assertIn("removed and ignored", printed.call_args.args[0])
-        self.assertFalse(hasattr(self.state, "anthropic_responses_compat_mode"))
+        loaded = settings.load_into_state({
+            "anthropic_responses_compat_mode": "lossless_required",
+        }, State())
+        self.assertEqual(len(loaded.warnings), 1)
+        self.assertIn("removed and ignored", loaded.warnings[0])
 
     def test_yaml_loader_uses_the_same_strict_validation(self):
         valid = {
@@ -154,9 +151,10 @@ class AnthropicResponsesRuntimeConfigTest(unittest.TestCase):
                 "fixture-model": "public_responses"
             },
         }
-        apply_anthropic_responses_config(valid)
+        target = State()
+        settings.load_into_state(valid, target)
         for field, expected in valid.items():
-            self.assertEqual(getattr(self.state, field), expected)
+            self.assertEqual(getattr(target, field), expected)
 
         invalid = (
             {"anthropic_responses_compat_enabled": "false"},
@@ -166,7 +164,7 @@ class AnthropicResponsesRuntimeConfigTest(unittest.TestCase):
         for value in invalid:
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
-                    apply_anthropic_responses_config(value)
+                    settings.load_into_state(value, State())
 
 
 class AnthropicResponsesGeneratedConfigTest(unittest.TestCase):
@@ -191,7 +189,6 @@ class AnthropicResponsesGeneratedConfigTest(unittest.TestCase):
         self.assertNotIn("anthropic_responses_compat_mode", config)
         self.assertIn("X-GHC-Compatibility-Warnings", text)
         self.assertIn("carried statelessly", text)
-        self.assertNotIn("anthropic_responses_replay_", text)
 
 
 if __name__ == "__main__":

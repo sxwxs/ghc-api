@@ -1,4 +1,4 @@
-"""Tests for ghc_api.sse base handler.
+"""Tests for the ghc_api.llm.common.sse base handler.
 
 The base class owns the SSE pipeline (line iteration, raw-event capture, cache
 lifecycle, error arms). These tests exercise it via the AnthropicDirectStreamHandler

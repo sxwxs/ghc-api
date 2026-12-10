@@ -251,13 +251,6 @@ def error_response(message: str, status: int, local_request_id: str, *,
     )
 
 
-def search(body: bytes, settings: Any, *, local_request_id: str,
-           content_type: Optional[str] = None, content_encoding: Optional[str] = None) -> SearchResponse:
-    """Compatibility entry point for the original search-only transport."""
-    return request_api(body, settings, api_path=SEARCH_PATH, local_request_id=local_request_id,
-                       content_type=content_type, content_encoding=content_encoding)
-
-
 def request_api(body: bytes, settings: Any, *, api_path: str, local_request_id: str,
                 content_type: Optional[str] = None, content_encoding: Optional[str] = None,
                 query_string: bytes = b"") -> SearchResponse:

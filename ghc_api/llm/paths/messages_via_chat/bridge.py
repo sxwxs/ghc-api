@@ -19,11 +19,7 @@ from ....copilot.models import translate_model_name
 
 
 def apply_system_prompt_filters(system_text: str) -> str:
-    """Apply content filtering to system prompt text.
-
-    - Removes strings specified in system_prompt_remove
-    - Appends strings specified in system_prompt_add
-    """
+    """Remove the strings listed in ``system_prompt_remove`` from system prompt text."""
     from ....state import state
     from ....analytics.counters import counters
 
@@ -33,12 +29,6 @@ def apply_system_prompt_filters(system_text: str) -> str:
             system_text = system_text.replace(remove_str, "")
             counters.incr("mod.system_prompt_remove")
             print(f"[Content Filter] Removed from system prompt: {remove_str[:50]}{'...' if len(remove_str) > 50 else ''}")
-
-    # Add specified strings to system prompt (only if not already present)
-    # for add_str in state.system_prompt_add:
-    #     if add_str not in system_text:
-    #         system_text = system_text + "\n\n" + add_str
-    #         print(f"[Content Filter] Added to system prompt: {add_str[:50]}{'...' if len(add_str) > 50 else ''}")
 
     return system_text
 

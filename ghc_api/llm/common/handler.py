@@ -28,7 +28,6 @@ from flask import jsonify
 from ...copilot import upstream
 from ...state import state
 from ...storage.cache import cache
-from ...storage.diagnostics import log_connection_retry
 
 
 @dataclass
@@ -130,12 +129,6 @@ class PathHandler:
             504,
         )
 
-    def sleep_fn(self) -> Callable[[float], None]:
-        return time.sleep
-
-    def retry_logger(self) -> Callable[..., None]:
-        return log_connection_retry
-
     # ---------------------------------------------------------- shared sequence
 
     def send_with_retries(
@@ -152,8 +145,6 @@ class PathHandler:
             endpoint=self.retry_endpoint or self.endpoint,
             log_prefix=self.log_prefix,
             max_retries=retries,
-            sleep_fn=self.sleep_fn(),
-            retry_logger=self.retry_logger(),
         )
         return response, err, retries + 1
 

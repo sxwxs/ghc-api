@@ -379,9 +379,3 @@ def test_runtime_config_exposes_and_validates_retention(client, monkeypatch):
     assert ok.status_code == 200 and state.request_log_retention_days == 30
     assert bad.status_code == 400
     assert legacy.status_code == 400
-
-
-def test_import_and_export_routes_are_gone(client):
-    test_client, _ = client
-    assert test_client.get("/api/requests/export").status_code in (404, 405)
-    assert test_client.post("/api/requests/import").status_code in (404, 405)

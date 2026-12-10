@@ -592,7 +592,7 @@ def handle_translated_request(
     client_ip: str = None,
     user_id: str = "anonymous",
 ) -> Any:
-    """Entry point matching the legacy route signature."""
+    """Run one translated Messages request through the path handler."""
     ctx = RequestContext(
         request_id=request_id,
         start_time=start_time,
