@@ -1,6 +1,5 @@
 """``/v1/models`` routes: model listing, detail, and the full upstream catalog."""
 
-from datetime import datetime
 from typing import Dict
 
 from flask import Blueprint, jsonify
@@ -18,7 +17,7 @@ def _public_model_data(model: Dict) -> Dict:
         "object": "model",
         "type": "model",
         "created": 0,
-        "created_at": datetime.utcfromtimestamp(0).isoformat() + "Z",
+        "created_at": "1970-01-01T00:00:00Z",
         "owned_by": model.get("vendor", "unknown"),
         "display_name": model.get("name", model["id"]),
         **normalize_model_metadata(model),

@@ -722,7 +722,7 @@ class ConfiguredProxyRouteTest(unittest.TestCase):
         self.assertEqual(cached["upstream_profile"], "demo-profile")
         self.assertEqual(cached["upstream_api"], "chat_completions")
         self.assertEqual(
-            cache.get_user_model_token_snapshot()[("anonymous", "chat-deployment")]["request_count"],
+            cache.get_stats("anonymous")["model_stats"]["chat-deployment"]["request_count"],
             1,
         )
 
@@ -1361,9 +1361,9 @@ class ConfiguredProxyRouteTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         cached = cache.get_record(next(iter(cache.cache)))
         self.assertEqual(cached["user_id"], "alice")
-        snapshot = cache.get_user_model_token_snapshot()
-        self.assertEqual(snapshot[("alice", "chat-deployment")]["input_tokens"], 2)
-        self.assertEqual(snapshot[("alice", "chat-deployment")]["output_tokens"], 1)
+        model_stats = cache.get_stats("alice")["model_stats"]
+        self.assertEqual(model_stats["chat-deployment"]["input_tokens"], 2)
+        self.assertEqual(model_stats["chat-deployment"]["output_tokens"], 1)
 
     def test_proxy_auth_is_blueprint_local(self):
         state.enable_auth = True

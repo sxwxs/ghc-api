@@ -495,23 +495,6 @@ class RequestCache:
                 "endpoint_stats": dict(self.user_endpoint_stats.get(user_id, {})),
             }
 
-    def get_user_model_token_snapshot(self) -> Dict[Tuple[str, str], Dict[str, int]]:
-        """Get a thread-safe snapshot of token counters keyed by (user_id, model)."""
-        with self.lock:
-            snapshot: Dict[Tuple[str, str], Dict[str, int]] = {}
-            for user_id, models in self.user_model_stats.items():
-                for model, stats in models.items():
-                    snapshot[(user_id, model)] = {
-                        "request_count": int(stats.get("request_count", 0)),
-                        "input_tokens": int(stats.get("input_tokens", 0)),
-                        "output_tokens": int(stats.get("output_tokens", 0)),
-                        "cache_creation_input_tokens": int(stats.get("cache_creation_input_tokens", 0)),
-                        "cache_read_input_tokens": int(stats.get("cache_read_input_tokens", 0)),
-                        "bytes_sent": int(stats.get("bytes_sent", 0)),
-                        "bytes_received": int(stats.get("bytes_received", 0)),
-                    }
-            return snapshot
-
     def get_user_provider_model_token_snapshot(self) -> Dict[Tuple[str, str, str], Dict[str, int]]:
         """Get a thread-safe snapshot of token counters keyed by (user_id, provider, model).
 

@@ -6,7 +6,6 @@ import copy
 import json
 import time
 import uuid
-from datetime import datetime
 from typing import Dict, Optional, Tuple
 
 import requests
@@ -533,7 +532,7 @@ def _model_data(
         "object": "model",
         "type": "model",
         "created": 0,
-        "created_at": datetime.utcfromtimestamp(0).isoformat() + "Z",
+        "created_at": "1970-01-01T00:00:00Z",
         "owned_by": "configured-proxy",
         "display_name": model.display_name,
         "model_type": "decision" if supported_endpoints == ["/systemone"] else "chat",
