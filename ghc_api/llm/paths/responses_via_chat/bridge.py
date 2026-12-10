@@ -33,24 +33,14 @@ from ....copilot.chat_conventions import (
     is_chat_reasoning_for,
     reasoning_fields,
 )
-from ....copilot.models import is_configured_chat_completions_support_added, supports_responses_api
-from ....state import state
+from ....copilot.models import has_native_chat_completions_endpoint, supports_responses_api
 
 
 def supports_bridge(model_id) -> bool:
     """Gemini models with native Chat Completions can use the Responses bridge."""
     if not isinstance(model_id, str) or not model_id.lower().startswith("gemini-"):
         return False
-    if not state.models or not state.models.get("data"):
-        return False
-    model = next((m for m in state.models["data"] if m.get("id") == model_id), None)
-    if not model:
-        return False
-    endpoints = model.get("supported_endpoints", []) or []
-    return "/chat/completions" in endpoints or (
-        "/v1/chat/completions" in endpoints
-        and not is_configured_chat_completions_support_added(state.models, model_id)
-    )
+    return has_native_chat_completions_endpoint(model_id)
 
 
 def applies(model_id) -> bool:

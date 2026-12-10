@@ -86,7 +86,7 @@ class GeminiResponsesTest(unittest.TestCase):
         self.assertFalse(supports_bridge("gemini-unknown"))
         state.models["data"][0]["supported_endpoints"] = ["/v1/chat/completions"]
         self.assertTrue(supports_bridge(MODEL))
-        with mock.patch("ghc_api.llm.paths.responses_via_chat.bridge.is_configured_chat_completions_support_added", return_value=True):
+        with mock.patch("ghc_api.copilot.models.is_configured_chat_completions_support_added", return_value=True):
             self.assertFalse(supports_bridge(MODEL))
 
     def test_nonstreaming_request_returns_responses_json_and_caches_usage(self):

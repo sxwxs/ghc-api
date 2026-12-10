@@ -135,11 +135,37 @@ def is_configured_chat_completions_support_added(models: Dict, model_id: str) ->
     return model_id in _configured_chat_completions_support_by_models_id.get(id(models), set())
 
 
+def find_model(model_id: str) -> Optional[Dict]:
+    """The loaded Copilot catalog entry for ``model_id``, or None."""
+    if not state.models or not state.models.get("data"):
+        return None
+    return next(
+        (m for m in state.models["data"] if isinstance(m, dict) and m.get("id") == model_id),
+        None,
+    )
+
+
+def has_native_chat_completions_endpoint(model_id: str) -> bool:
+    """Whether Copilot itself serves ``model_id`` on Chat Completions.
+
+    A ``/v1/chat/completions`` entry that ghc-api added from
+    ``chat_completions_model_support`` does not count.
+    """
+    model = find_model(model_id)
+    endpoints = model.get("supported_endpoints") if model else None
+    if not isinstance(endpoints, list):
+        return False
+    if "/chat/completions" in endpoints:
+        return True
+    return (
+        "/v1/chat/completions" in endpoints
+        and not is_configured_chat_completions_support_added(state.models, model_id)
+    )
+
+
 def advertises_anthropic_messages_api(model_id: str) -> bool:
     """Return whether model metadata advertises the native Messages endpoint."""
-    if not state.models or not state.models.get("data"):
-        return False
-    model = next((m for m in state.models["data"] if m.get("id") == model_id), None)
+    model = find_model(model_id)
     if not model:
         return False
     return "/v1/messages" in model.get("supported_endpoints", [])
@@ -152,10 +178,8 @@ def supports_direct_anthropic_api(model_id: str) -> bool:
 
 def get_model_max_prompt_images(model_id: str) -> Optional[int]:
     """Return the advertised ``capabilities.limits.vision.max_prompt_images`` for *model_id*."""
-    if not state.models or not state.models.get("data"):
-        return None
-    model = next((m for m in state.models["data"] if m.get("id") == model_id), None)
-    if not isinstance(model, dict):
+    model = find_model(model_id)
+    if model is None:
         return None
     capabilities = model.get("capabilities")
     if not isinstance(capabilities, dict):
@@ -177,10 +201,7 @@ def supports_responses_api(model_id: str) -> bool:
 
     Returns True if the model's supported_endpoints includes "/v1/responses".
     """
-    if not state.models or not state.models.get("data"):
-        return False
-
-    model = next((m for m in state.models["data"] if m.get("id") == model_id), None)
+    model = find_model(model_id)
     if not model:
         return False
 
@@ -256,11 +277,8 @@ def supports_embeddings_api(model_id: str) -> bool:
     Embedding entries currently do not expose ``supported_endpoints``. Their
     ``capabilities.type`` field is therefore the authoritative discriminator.
     """
-    if not state.models or not state.models.get("data"):
-        return False
-
-    model = next((m for m in state.models["data"] if m.get("id") == model_id), None)
-    if not isinstance(model, dict):
+    model = find_model(model_id)
+    if model is None:
         return False
     return model.get("capabilities", {}).get("type") == "embeddings"
 
@@ -276,13 +294,6 @@ SYSTEMONE_ENDPOINTS = ("/systemone", "/v1/systemone")
 DECISIONS_ENDPOINTS = ("/decisions", "/v1/decisions")
 
 
-def _copilot_model(model_id: str) -> Optional[Dict]:
-    if not state.models or not state.models.get("data"):
-        return None
-    model = next((m for m in state.models["data"] if m.get("id") == model_id), None)
-    return model if isinstance(model, dict) else None
-
-
 def _advertised_endpoint(model: Dict, candidates: tuple) -> Optional[str]:
     supported_endpoints = model.get("supported_endpoints") or []
     return next((e for e in candidates if e in supported_endpoints), None)
@@ -295,7 +306,7 @@ def systemone_upstream_path(model_id: str) -> Optional[str]:
     options instead of generating text. The advertised endpoint spelling is
     used verbatim so ghc-api follows whatever path Copilot publishes.
     """
-    model = _copilot_model(model_id)
+    model = find_model(model_id)
     if model is None:
         return None
     endpoint = _advertised_endpoint(model, SYSTEMONE_ENDPOINTS)
@@ -313,7 +324,7 @@ def systemone_upstream_path(model_id: str) -> Optional[str]:
 
 def decisions_upstream_path(model_id: str) -> Optional[str]:
     """Return the Copilot path serving an OpenAI Decisions model, or None."""
-    model = _copilot_model(model_id)
+    model = find_model(model_id)
     if model is None:
         return None
     return _advertised_endpoint(model, DECISIONS_ENDPOINTS)
@@ -325,9 +336,7 @@ def supported_reasoning_efforts(model_id: str) -> set:
     Empty set if the model has no reasoning_effort capability, is unknown,
     or models are not loaded yet (callers should then drop output_config).
     """
-    if not state.models or not state.models.get("data"):
-        return set()
-    model = next((m for m in state.models["data"] if m.get("id") == model_id), None)
+    model = find_model(model_id)
     if model is None:
         return set()
     efforts = model.get("capabilities", {}).get("supports", {}).get("reasoning_effort")

@@ -12,7 +12,7 @@ from ...copilot import upstream
 from ...copilot.models import (
     chat_completions_model_support,
     get_model_max_prompt_images,
-    is_configured_chat_completions_support_added,
+    has_native_chat_completions_endpoint,
     is_non_chat_model,
     model_reasoning_effort,
     supports_responses_api,
@@ -30,26 +30,6 @@ from ..paths.chat_via_responses import handler as _chat_via_responses_path
 chat_bp = Blueprint("chat", __name__)
 
 
-def _model_supported_endpoints(model_id: str) -> list:
-    if not state.models or not state.models.get("data"):
-        return []
-    model = next((m for m in state.models["data"] if m.get("id") == model_id), None)
-    if not model:
-        return []
-    endpoints = model.get("supported_endpoints", [])
-    return endpoints if isinstance(endpoints, list) else []
-
-
-def _has_native_chat_completions_endpoint(model_id: str) -> bool:
-    endpoints = _model_supported_endpoints(model_id)
-    if "/chat/completions" in endpoints:
-        return True
-    return (
-        "/v1/chat/completions" in endpoints
-        and not is_configured_chat_completions_support_added(state.models, model_id)
-    )
-
-
 def _should_route_chat_completions_via_responses(model_id: str) -> bool:
     """Use Responses API as a compatibility backend for configured models.
 
@@ -60,7 +40,7 @@ def _should_route_chat_completions_via_responses(model_id: str) -> bool:
         return False
     if not supports_responses_api(model_id):
         return False
-    return not _has_native_chat_completions_endpoint(model_id)
+    return not has_native_chat_completions_endpoint(model_id)
 
 
 def select_path(translated_model: str) -> str:
