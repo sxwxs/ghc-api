@@ -10,13 +10,6 @@ class AgentKind(str, Enum):
     COPILOT_CLI = "copilot-cli"
 
 
-class StopReason(str, Enum):
-    END_TURN = "endTurn"
-    CANCELLED = "cancelled"
-    MAX_TOKENS = "maxTokens"
-    TOOL_USE = "toolUse"
-
-
 class AgentBinaryConfig:
     """How to launch an agent process."""
 

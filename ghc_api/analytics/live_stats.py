@@ -162,10 +162,6 @@ class PerfStats:
 
     # ------------------------------------------------------------- lifecycle
 
-    @property
-    def capacity(self) -> int:
-        return self._samples.maxlen or DEFAULT_CAPACITY
-
     def set_capacity(self, capacity: int) -> None:
         """Size the ring. Called once at startup, before any sample exists."""
         with self._lock:

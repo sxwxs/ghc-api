@@ -9,10 +9,11 @@ import requests
 import yaml
 from werkzeug.test import EnvironBuilder
 
+from ghc_api import settings
 from ghc_api.app import PROTECTED_PATHS, create_app
 from ghc_api.settings import generate_config_file
-from ghc_api.search.copilot_mcp import MCP_PATH, apply_copilot_mcp_config
-from ghc_api.state import state
+from ghc_api.search.copilot_mcp import MCP_PATH
+from ghc_api.state import State, state
 
 
 def upstream(status=200, body=b'data: {"jsonrpc":"2.0","id":1,"result":{}}\n\n', headers=None):
@@ -159,7 +160,7 @@ class CopilotSearchMcpTest(unittest.TestCase):
 
     @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_configured_remote_host_is_exact_and_port_can_be_pinned(self, send):
-        apply_copilot_mcp_config({"copilot_mcp_allowed_hosts": ["gateway.example:443"]}, state)
+        state.copilot_mcp_allowed_hosts = ["gateway.example:443"]
         for host in ("gateway.example", "gateway.example:8443", "gateway.example.evil:443", "localhost:8313"):
             self.assertEqual(self.client.post(MCP_PATH, json={}, headers={"Host": host}).status_code, 403)
         send.assert_not_called()
@@ -191,11 +192,12 @@ class CopilotSearchMcpTest(unittest.TestCase):
             ("copilot_mcp_allowed_origins", ["http://example.com/"]),
             ("copilot_mcp_allowed_origins", ["http://example.com?"]),
         ):
-            before = list(state.copilot_mcp_allowed_hosts)
+            target = State()
+            before = list(target.copilot_mcp_allowed_hosts)
             config = {"copilot_mcp_allowed_hosts": ["example.com"], key: entries}
             with self.assertRaises(ValueError, msg=key):
-                apply_copilot_mcp_config(config, state)
-            self.assertEqual(state.copilot_mcp_allowed_hosts, before)
+                settings.load_into_state(config, target)
+            self.assertEqual(target.copilot_mcp_allowed_hosts, before)
 
     def test_generated_config_has_safe_copilot_mcp_defaults(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -204,7 +206,6 @@ class CopilotSearchMcpTest(unittest.TestCase):
             config = yaml.safe_load((Path(directory) / "config.yaml").read_text(encoding="utf-8"))
         self.assertEqual(config["copilot_mcp_allowed_hosts"], ["localhost", "127.0.0.1", "[::1]"])
         self.assertEqual(config["copilot_mcp_allowed_origins"], [])
-        apply_copilot_mcp_config(config, state)
 
     @patch("ghc_api.search.copilot_mcp.requests.request")
     def test_rejects_upstream_login_and_redirects_without_leaking_bodies(self, send):

@@ -17,7 +17,6 @@ from ghc_api.llm.paths.messages_via_responses import handler as messages_via_res
 import requests
 
 from ghc_api.llm.routes import messages as anthropic_module
-from ghc_api.llm.common import sse as sse_base_module
 
 
 class _FakeResponse:
@@ -950,11 +949,6 @@ class AnthropicResponsesRouteTransportTests(unittest.TestCase):
         X-Request-Id, so reusing one dict across attempts would 401 on exactly
         the case the retry exists for, and would repeat one request id upstream.
         """
-        completed = {
-            "type": "response.completed",
-            "sequence_number": 0,
-            "response": self._terminal_response(),
-        }
         second = _FakeResponse(self._terminal_response())
         tokens = iter(("stale-token", "refreshed-token"))
         request_ids = iter(("request-id-1", "request-id-2"))

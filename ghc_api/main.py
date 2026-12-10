@@ -46,12 +46,6 @@ def load_config(config_path: str) -> dict:
         return yaml.safe_load(f) or {}
 
 
-def apply_anthropic_responses_config(config: dict) -> None:
-    """Validate and apply the Responses-backed Messages settings."""
-    for warning in settings.apply_anthropic_responses_settings(config, state):
-        print(f"WARNING: {warning}")
-
-
 def apply_upstream_config(config: dict) -> None:
     """Apply account and upstream endpoint settings to global state."""
     settings.apply_upstream_settings(config, state)

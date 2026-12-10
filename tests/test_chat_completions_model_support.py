@@ -466,13 +466,11 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
             response = stream_chat_completions_via_responses(
                 response=FakeResponse(),
                 request_id="req-1",
-                request_body="{}",
                 request_size=2,
                 start_time=0,
                 original_model="mai-code-1-flash-internal",
                 translated_model="mai-code-1-flash-internal",
                 chat_payload={"model": "mai-code-1-flash-internal"},
-                responses_payload={"model": "mai-code-1-flash-internal"},
             )
             body = "".join(response.response)
 
@@ -502,13 +500,11 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
             response = stream_chat_completions_via_responses(
                 response=FakeResponse(),
                 request_id="req-1",
-                request_body="{}",
                 request_size=2,
                 start_time=0,
                 original_model="gpt-5.5",
                 translated_model="gpt-5.5",
                 chat_payload={"model": "gpt-5.5"},
-                responses_payload={"model": "gpt-5.5"},
             )
             body = "".join(response.response)
 
@@ -556,13 +552,11 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
             response = stream_chat_completions_via_responses(
                 response=FakeResponse(),
                 request_id="req-1",
-                request_body="{}",
                 request_size=2,
                 start_time=0,
                 original_model="gpt-5.5",
                 translated_model="gpt-5.5",
                 chat_payload={"model": "gpt-5.5"},
-                responses_payload={"model": "gpt-5.5"},
             )
             body = "".join(response.response)
 
@@ -684,13 +678,11 @@ class ChatCompletionsModelSupportTest(unittest.TestCase):
             response = stream_chat_completions_via_responses(
                 response=FakeErrorStreamResponse(),
                 request_id="req-resp-sse-err",
-                request_body="{}",
                 request_size=2,
                 start_time=0,
                 original_model="gpt-5",
                 translated_model="gpt-5",
                 chat_payload={"model": "gpt-5", "stream": True},
-                responses_payload={"model": "gpt-5", "stream": True},
             )
             body = "".join(response.response)
 

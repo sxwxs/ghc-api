@@ -1,4 +1,4 @@
-"""Tests for ghc_api.sse.keepalive.iter_lines_with_keepalive.
+"""Tests for ghc_api.llm.common.keepalive.iter_lines_with_keepalive.
 
 The helper reads upstream lines on a background thread and yields a KEEPALIVE
 sentinel whenever the stream is idle longer than the configured interval, so the

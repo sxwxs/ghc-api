@@ -10,7 +10,6 @@ from ghc_api.copilot import upstream as upstream_lib
 from ghc_api.storage.cache import RequestCache
 from ghc_api.llm.paths.messages_via_chat import handler as messages_via_chat
 from ghc_api.llm.routes import messages as anthropic_module
-from ghc_api.llm.common import sse as base_module
 
 
 class _FakeStreamResponse:

@@ -53,7 +53,7 @@ def _local_machine_name() -> str:
 
 def _get_sessions_root(machine: Optional[str] = None) -> Path:
     """Get the sessions storage directory."""
-    from .config_sync import get_agent_root, get_onedrive_path, onedrive_access_disabled
+    from .config_sync import get_onedrive_path, onedrive_access_disabled
     from ..settings import get_config_dir
 
     if not onedrive_access_disabled():
@@ -322,7 +322,7 @@ class SessionManager:
         if not conn or not conn.is_alive:
             raise RuntimeError("Session is not active")
 
-        from . import run_async, get_event_loop
+        from . import get_event_loop
         import asyncio
 
         update_queue = queue.Queue()  # type: queue.Queue
@@ -349,18 +349,9 @@ class SessionManager:
 
         future = asyncio.run_coroutine_threadsafe(_do_prompt(), loop)
 
-        # Store future for later retrieval of result (for persistence)
-        def _on_done(f):
-            try:
-                result = f.result(timeout=0)
-                stop_reason = result.get("stop_reason", "endTurn")
-            except Exception as e:
-                stop_reason = "error"
-
-            # Collect all updates that were queued
-            updates = []
-            # We can't drain the queue here since the SSE consumer needs them.
-            # Instead, we persist after the SSE stream closes in the route handler.
+        def _on_done(_future):
+            # The SSE consumer drains the update queue, so the route handler
+            # persists the updates after the stream closes; only touch the status here.
             self._update_session_status(session_id, "active", datetime.now().isoformat())
 
         future.add_done_callback(_on_done)

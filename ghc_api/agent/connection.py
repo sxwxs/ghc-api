@@ -59,7 +59,7 @@ def _resolve_claude() -> AgentBinaryConfig:
         claude_path = Path(claude_bin).resolve()
         # npm global: <prefix>/node_modules/@anthropic-ai/claude-code/...
         # Try common patterns
-        for candidate in _find_acp_entry_from_cli(claude_path, "claude-code"):
+        for candidate in _find_acp_entry_from_cli(claude_path):
             if candidate.exists():
                 node = shutil.which("node") or "node"
                 return AgentBinaryConfig(
@@ -127,7 +127,7 @@ def _resolve_copilot() -> AgentBinaryConfig:
     )
 
 
-def _find_acp_entry_from_cli(cli_path: Path, pkg_name: str) -> List[Path]:
+def _find_acp_entry_from_cli(cli_path: Path) -> List[Path]:
     """Try to find ACP entry point files relative to a CLI binary."""
     candidates = []
     # Walk up to find node_modules
@@ -306,7 +306,7 @@ class AgentConnection:
             return {
                 "stop_reason": result.get("stopReason", "endTurn"),
             }
-        except Exception as e:
+        except Exception:
             logger.exception("Prompt error")
             raise
         finally:

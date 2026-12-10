@@ -684,23 +684,6 @@ def _check_anthropic_responses_deprecated(config: Mapping[str, Any]) -> List[str
     return warnings
 
 
-def apply_anthropic_responses_settings(config: Mapping[str, Any], target: Any) -> List[str]:
-    """Validate and apply only the Responses-backed Messages settings."""
-    warnings = _check_anthropic_responses_deprecated(config)
-    parsed: Dict[str, Any] = {}
-    for key in (
-        "anthropic_responses_compat_enabled",
-        "anthropic_responses_wire_profile",
-        "anthropic_responses_model_profiles",
-    ):
-        if key in config:
-            spec = SETTINGS_BY_KEY[key]
-            parsed[spec.target_attr] = spec.validator(config[key], key)
-    for attr, value in parsed.items():
-        setattr(target, attr, value)
-    return warnings
-
-
 def apply_upstream_settings(config: Mapping[str, Any], target: Any) -> None:
     """Validate and apply account type and upstream URL overrides."""
     parsed: Dict[str, Any] = {}

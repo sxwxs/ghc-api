@@ -1,9 +1,9 @@
 """Anthropic-compatible API routes (entry point, common rewrites, and path selection).
 
 Per-path implementations live in:
-  - ``ghc_api.paths.messages_direct``         (native ``/v1/messages``)
-  - ``ghc_api.paths.messages_via_responses``  (``/v1/messages`` -> ``/v1/responses``)
-  - ``ghc_api.paths.messages_via_chat``       (``/v1/messages`` -> ``/chat/completions``)"""
+  - ``ghc_api.llm.paths.messages_direct``         (native ``/v1/messages``)
+  - ``ghc_api.llm.paths.messages_via_responses``  (``/v1/messages`` -> ``/v1/responses``)
+  - ``ghc_api.llm.paths.messages_via_chat``       (``/v1/messages`` -> ``/chat/completions``)"""
 
 import copy
 import time

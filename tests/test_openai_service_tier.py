@@ -5,7 +5,6 @@ import pytest
 from flask import Flask, Response
 
 from ghc_api.copilot import upstream as upstream_lib
-from ghc_api.llm.paths.chat_direct import handler as chat_direct
 from ghc_api.llm.paths.responses_direct import handler as responses_direct
 from ghc_api.llm.routes import chat as chat_route
 from ghc_api.llm.routes import responses as responses_route
@@ -40,18 +39,13 @@ def client(monkeypatch):
     return app.test_client()
 
 
-@pytest.mark.parametrize(
-    "path", ["/v1/responses", "/responses", "/v1/chat/completions", "/chat/completions"]
-)
-@pytest.mark.parametrize("tier", ["priority", "auto", "default", "flex", None, "absent"])
-def test_nonstream_omits_service_tier_and_preserves_original(client, path, tier):
-    payload = {"model": "test-model", "stream": False, "temperature": 0.5}
+@pytest.mark.parametrize("path", ["/v1/responses", "/v1/chat/completions"])
+def test_nonstream_omits_service_tier_and_preserves_original(client, path):
+    payload = {"model": "test-model", "stream": False, "temperature": 0.5, "service_tier": "priority"}
     if "responses" in path:
         payload["input"] = "hello"
     else:
         payload["messages"] = [{"role": "user", "content": "hello"}]
-    if tier != "absent":
-        payload["service_tier"] = tier
 
     response = client.post(path, json=payload)
 

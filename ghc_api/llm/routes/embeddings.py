@@ -18,9 +18,6 @@ from ...storage.diagnostics import log_error_request
 embeddings_bp = Blueprint("embeddings", __name__)
 
 
-# Chat <-> Responses bridge and path handlers live in their dedicated modules.
-
-
 @embeddings_bp.route("/v1/embeddings", methods=["POST"])
 @embeddings_bp.route("/embeddings", methods=["POST"])
 def embeddings():

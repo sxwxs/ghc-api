@@ -212,11 +212,6 @@ class UserRegistry:
             self._ensure_fresh()
             return self._by_token.get(token)
 
-    def lookup_by_user_id(self, user_id: str) -> Optional[UserRecord]:
-        with self._lock:
-            self._ensure_fresh()
-            return self._by_user_id.get(user_id)
-
     def list_all(self) -> List[UserRecord]:
         with self._lock:
             self._ensure_fresh()

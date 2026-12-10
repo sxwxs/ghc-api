@@ -319,11 +319,6 @@ def decisions_upstream_path(model_id: str) -> Optional[str]:
     return _advertised_endpoint(model, DECISIONS_ENDPOINTS)
 
 
-def supports_systemone_api(model_id: str) -> bool:
-    """Return whether Copilot advertises the System One decision endpoint."""
-    return systemone_upstream_path(model_id) is not None
-
-
 def supported_reasoning_efforts(model_id: str) -> set:
     """Reasoning-effort values Copilot reports for a model.
 
@@ -523,7 +518,6 @@ def print_available_models():
     models_data = state.models.get("data", [])
     for model in models_data:
         model_id = model.get("id", "unknown")
-        # model_name = model.get("name", model_id)
         capabilities = model.get("capabilities", {})
         preview = model.get("preview", False)
         vendor = model.get("vendor", "unknown")
