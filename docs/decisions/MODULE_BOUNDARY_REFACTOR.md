@@ -65,6 +65,9 @@
 
 ## 目标结构
 
+这是第一轮的布局。第二轮按领域重排后的布局见文末“第二轮”一节,当前布局以
+[architecture.md](../architecture.md) 为准。
+
 ```
 ghc_api/
   lib/          upstream.py(base URL、headers、刷新 token、发请求,之后加重试)、

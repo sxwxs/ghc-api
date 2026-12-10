@@ -44,7 +44,9 @@ rejected with HTTP 400 rather than normalized, because an ambiguous body cannot
 be forwarded with a predictable meaning.
 
 The `system_prompt_remove`, `system_prompt_add`, and `tool_result_suffix_remove`
-filters apply on every `/v1/messages` path.
+filters apply once, the same way, on every `/v1/messages` path. A suffix is
+removed from a string `tool_result.content` and from each text block of a list
+content. Empty strings in these lists are ignored.
 
 **Web search fallback** (opt-in, `enable_web_search_proxy`). On the native and
 Chat Completions paths, if Copilot rejects a request that contains Anthropic's

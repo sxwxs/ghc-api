@@ -69,6 +69,8 @@ Inside a path package:
 
 Which path a request takes is decided by `select_path()` in the route module;
 the rules are described in [Protocol compatibility](compatibility.md#routing).
+The route then builds a `RequestContext` and calls `<path>.handler.handle(ctx)`;
+that is the only way into a path package.
 
 ## Where to change things
 

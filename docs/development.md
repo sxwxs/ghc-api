@@ -60,8 +60,9 @@ opens a dialog on the dashboard and links to `/#runtime-config` elsewhere.
 
 Records of why things are the way they are, in [decisions/](decisions/):
 
-- [Module boundary refactor](decisions/MODULE_BOUNDARY_REFACTOR.md): the
-  current plan for reorganizing the code, configuration, and documentation.
+- [Module boundary refactor](decisions/MODULE_BOUNDARY_REFACTOR.md): why and
+  how the code, configuration, and documentation were reorganized in two
+  rounds (both done). The current layout is in [Architecture](architecture.md).
 - [Responses pre-header keepalive](decisions/RESPONSES_PRE_HEADER_KEEPALIVE.md):
   why upstream errors keep their HTTP status and the synthetic event is `error`.
 - [Anthropic Messages to Responses web search](decisions/ANTHROPIC_RESPONSES_WEB_SEARCH_COMPATIBILITY_DECISION.md):
