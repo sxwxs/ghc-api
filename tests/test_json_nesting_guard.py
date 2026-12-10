@@ -147,9 +147,8 @@ class DeepJsonRequestRejectionTests(unittest.TestCase):
                     self.assertIn("nesting", body["error"]["message"].lower())
 
     def test_count_tokens_does_not_fall_back_to_a_fabricated_count(self):
-        """count_tokens answers every other error with input_tokens=1 so client
-        context math never hard-fails; a body this deep is not countable and
-        must not be reported as if it were."""
+        """A body this deep is not countable and must be rejected, not answered
+        with a token count."""
         response = self._post(
             "/v1/messages/count_tokens",
             2000,

@@ -44,7 +44,6 @@ setup(
         "Werkzeug>=2.3.2",
         "requests>=2.25.0",
         "PyYAML>=5.4.0",
-        "tiktoken>=0.3.0",
         "waitress>=2.1.0"
     ],
     entry_points={

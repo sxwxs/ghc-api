@@ -6,12 +6,12 @@ Per-path implementations live in:
   - ``ghc_api.llm.paths.messages_via_chat``       (``/v1/messages`` -> ``/chat/completions``)"""
 
 import copy
-import json
 import time
 import uuid
 from typing import Dict
 
-from flask import Blueprint, jsonify, request
+import requests
+from flask import Blueprint, Response, request
 
 from ...analytics.counters import counters
 from ...auth.request_info import current_user_id, get_client_ip, redact_auth_headers
@@ -19,7 +19,6 @@ from ...copilot import upstream
 from ...copilot.chat_conventions import is_chat_reasoning_for
 from ...copilot.models import (
     advertises_anthropic_messages_api,
-    count_tokens,
     get_model_max_prompt_images,
     is_non_chat_model,
     supported_reasoning_efforts,
@@ -30,12 +29,16 @@ from ...copilot.models import (
 from ...state import state
 from ..common.image_trim import trim_excess_anthropic_images
 from ..common.reasoning_carrier import strip_reasoning_carriers_from_messages_payload
-from ..paths.messages_direct.handler import handle_direct_anthropic_request
+from ..paths.messages_direct.handler import (
+    filter_payload_for_copilot,
+    get_anthropic_headers,
+    handle_direct_anthropic_request,
+)
 from ..paths.messages_via_chat.bridge import (
     apply_system_prompt_filters,
     apply_tool_result_suffix_filter,
 )
-from ..paths.messages_via_chat.handler import handle_translated_request
+from ..paths.messages_via_chat.handler import _anthropic_messages_have_vision, handle_translated_request
 from ..paths.messages_via_responses.handler import (
     _anthropic_json_error,
     handle_responses_anthropic_request,
@@ -382,90 +385,42 @@ def apply_tool_result_suffix_filter_to_payload(payload: Dict) -> Dict:
     return payload
 
 
+# Seconds. A client waits on this before it can send its turn.
+COUNT_TOKENS_UPSTREAM_TIMEOUT = 30
+
+
 @messages_bp.route("/v1/messages/count_tokens", methods=["POST"])
 def anthropic_count_tokens():
-    """Handle Anthropic token counting API.
+    """Anthropic token counting, answered by Copilot's ``/v1/messages/count_tokens``.
 
-    This endpoint counts tokens in the request payload for context window management.
+    Copilot serves this endpoint for every chat model, not only Claude, and it
+    does not cost premium requests. For non-Claude models its number is a
+    character-based estimate (about one token per 3.5 characters plus a fixed
+    overhead), not a real tokenizer count. As on native ``/v1/messages``,
+    Copilot's status and body are returned unchanged, errors included.
     """
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _anthropic_json_error("Anthropic request body must be a JSON object", 400)
+
+    original_model = payload.get("model", "")
+    model_id = translate_model_name(original_model)
+    if model_id != original_model:
+        print(f"[count_tokens] Model name translated: {original_model} -> {model_id}")
+    body = filter_payload_for_copilot({**payload, "model": model_id})
     try:
         upstream.ensure_copilot_token()
-        payload = request.get_json()
+        headers = get_anthropic_headers(_anthropic_messages_have_vision(body.get("messages", [])))
+        headers["X-Initiator"] = "agent"
+        response = upstream.post(
+            f"{upstream.get_copilot_base_url()}/v1/messages/count_tokens",
+            headers=headers, json=body, timeout=COUNT_TOKENS_UPSTREAM_TIMEOUT,
+        )
+    except (requests.RequestException, RuntimeError) as exc:
+        print(f"[count_tokens] Copilot request failed for {model_id}: {exc}")
+        return _anthropic_json_error(f"Copilot count_tokens request failed: {exc}", 502, "api_error")
 
-        model_id = payload.get("model", "")
-
-        # Translate model name (e.g., "claude-opus-4-6" -> "claude-opus-4.4")
-        translated_model = translate_model_name(model_id)
-        if translated_model != model_id:
-            print(f"[count_tokens] Model name translated: {model_id} -> {translated_model}")
-            model_id = translated_model
-
-        # Find the model in cached models
-        selected_model = None
-        if state.models and state.models.get("data"):
-            selected_model = next(
-                (m for m in state.models["data"] if m.get("id") == model_id),
-                None
-            )
-
-        if not selected_model:
-            print(f"[count_tokens] Model {model_id} not found, returning default token count")
-            return jsonify({"input_tokens": 1})
-
-        # Count tokens from system prompt
-        total_tokens = 0
-        system = payload.get("system")
-        if system:
-            if isinstance(system, str):
-                total_tokens += count_tokens(system, model_id)
-            elif isinstance(system, list):
-                for block in system:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        total_tokens += count_tokens(block.get("text", ""), model_id)
-
-        # Count tokens from messages
-        for msg in payload.get("messages", []):
-            content = msg.get("content", "")
-            if isinstance(content, str):
-                total_tokens += count_tokens(content, model_id)
-            elif isinstance(content, list):
-                for block in content:
-                    if block.get("type") == "text":
-                        total_tokens += count_tokens(block.get("text", ""), model_id)
-                    elif block.get("type") == "tool_result":
-                        tool_content = block.get("content", "")
-                        if isinstance(tool_content, str):
-                            total_tokens += count_tokens(tool_content, model_id)
-                    elif block.get("type") == "tool_use":
-                        # Count tool input as JSON string
-                        tool_input = block.get("input", {})
-                        total_tokens += count_tokens(json.dumps(tool_input), model_id)
-
-        # Count tokens from tools definitions
-        tools = payload.get("tools", [])
-        if tools:
-            # Add base overhead for tool use capability (similar to copilot-api-js)
-            if model_id.startswith("claude"):
-                total_tokens += 346
-            elif model_id.startswith("grok"):
-                total_tokens += 480
-
-            # Count tool definition tokens
-            for tool in tools:
-                total_tokens += count_tokens(tool.get("name", ""), model_id)
-                total_tokens += count_tokens(tool.get("description", ""), model_id)
-                input_schema = tool.get("input_schema", {})
-                total_tokens += count_tokens(json.dumps(input_schema), model_id)
-
-        # Apply buffer for non-Anthropic vendors (similar to copilot-api-js)
-        vendor = selected_model.get("vendor", "")
-        if vendor != "Anthropic":
-            if model_id.startswith("grok"):
-                total_tokens = int(total_tokens * 1.03)
-            else:
-                total_tokens = int(total_tokens * 1.05)
-        return jsonify({"input_tokens": total_tokens})
-
-    except Exception as e:
-        print(f"[count_tokens] Error: {e}")
-        return jsonify({"input_tokens": 1})
+    if response.status_code != 200:
+        print(f"[count_tokens] Copilot returned HTTP {response.status_code} for {model_id}: "
+              f"{(response.text or '').strip()[:200]}")
+    return Response(response.text, status=response.status_code, mimetype="application/json")
