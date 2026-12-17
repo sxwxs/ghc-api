@@ -74,3 +74,5 @@ curl http://localhost:8313/v1/chat/completions \
 
 See [Model metadata](features/model-metadata.md#using-the-metadata-in-pi) and the
 [configured proxy examples](features/upstream-proxy.md#client-configuration).
+To let pi add or remove tools mid-conversation without losing the prompt cache,
+set the compat flags in [Mid-conversation tool changes](features/mid-conversation-tool-changes.md).
