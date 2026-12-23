@@ -305,3 +305,76 @@ def test_vision_detection_handles_nested_tool_result_and_documents():
     ]
     assert _anthropic_messages_have_vision(msgs_doc, include_document=False) is False
     assert _anthropic_messages_have_vision(msgs_doc, include_document=True) is True
+
+
+def test_mid_conversation_system_and_developer_messages_preserved():
+    payload = {
+        "model": "gemini-4-neon",
+        "max_tokens": 128,
+        "system": "Top-level system prompt.",
+        "messages": [
+            {"role": "user", "content": "start"},
+            {"role": "system", "content": "SessionStart hook output"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "call_1", "name": "Read", "input": {"file_path": "a.py"}}
+                ],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "call_1", "content": "ok"}],
+            },
+            {"role": "system", "content": "[SYSTEM NOTIFICATION] Subagent finished"},
+            {"role": "system", "content": [{"type": "text", "text": "Part A"}, {"type": "text", "text": "Part B"}]},
+            {"role": "developer", "content": "Developer guidance"},
+            {"role": "system", "content": ""},
+            {"role": "system", "content": []},
+        ],
+    }
+
+    translated = translate_anthropic_to_openai(payload)
+    assert translated["messages"] == [
+        {"role": "system", "content": "Top-level system prompt."},
+        {"role": "user", "content": "start"},
+        {"role": "system", "content": "SessionStart hook output"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "Read", "arguments": '{"file_path": "a.py"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        {"role": "system", "content": "[SYSTEM NOTIFICATION] Subagent finished"},
+        {"role": "system", "content": "Part A\n\nPart B"},
+        {"role": "system", "content": "Developer guidance"},
+    ]
+
+
+def test_mid_conversation_system_messages_apply_remove_filter(monkeypatch):
+    from ghc_api.state import state
+
+    monkeypatch.setattr(state, "system_prompt_remove", ["[REMOVE]"])
+    payload = {
+        "model": "gemini-4-neon",
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "system", "content": "keep [REMOVE] this"},
+            {"role": "system", "content": "[REMOVE]"},
+            {"role": "system", "content": [{"type": "text", "text": "block [REMOVE] text"}]},
+        ],
+    }
+
+    translated = translate_anthropic_to_openai(payload)
+    assert translated["messages"] == [
+        {"role": "user", "content": "hi"},
+        {"role": "system", "content": "keep  this"},
+        {"role": "system", "content": "block  text"},
+    ]
+

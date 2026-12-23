@@ -150,6 +150,27 @@ def translate_anthropic_to_openai(payload: Dict) -> Dict:
             else:
                 messages.append({"role": "assistant", "content": content})
 
+        elif role in ("system", "developer"):
+            if isinstance(content, list):
+                translated_content = translate_content_blocks(content)
+                if isinstance(translated_content, str):
+                    filtered = apply_system_prompt_filters(translated_content)
+                    if filtered:
+                        messages.append({"role": "system", "content": filtered})
+                elif isinstance(translated_content, list):
+                    filtered_parts = [
+                        {**part, "text": apply_system_prompt_filters(part.get("text", ""))}
+                        if isinstance(part, dict) and part.get("type") == "text"
+                        else part
+                        for part in translated_content
+                    ]
+                    if filtered_parts:
+                        messages.append({"role": "system", "content": filtered_parts})
+            elif isinstance(content, str) and content:
+                filtered = apply_system_prompt_filters(content)
+                if filtered:
+                    messages.append({"role": "system", "content": filtered})
+
     # Build OpenAI payload
     openai_payload = {
         "model": model,
