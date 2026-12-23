@@ -34,6 +34,7 @@ def translated(monkeypatch):
     monkeypatch.setattr(messages_via_chat, "log_error_request", lambda *args: None)
     monkeypatch.setattr(state, "sse_keepalive_interval", 0)
     monkeypatch.setattr(state, "enable_web_search_proxy", False)
+    monkeypatch.setattr(state, "max_connection_retries", 0)
     return Flask(__name__), cache
 
 
@@ -368,3 +369,217 @@ def test_translated_chat_body_escapes_only_lone_surrogates():
     raw = messages_via_chat._translated_chat_body(payload)
     assert "中文 cut ".encode("utf-8") + b'\\ud83d"' in raw
     assert json.loads(raw) == payload
+
+
+def _sse_stream(chunks, done=True):
+    lines = [f"data: {json.dumps(c)}\n\n" for c in chunks]
+    if done:
+        lines.append("data: [DONE]\n\n")
+    return upstream_response(200, "".join(lines))
+
+
+def _parse_anthropic_sse(body: str):
+    events = []
+    for line in body.splitlines():
+        if line.startswith("data: "):
+            events.append(json.loads(line[6:]))
+    return events
+
+
+def test_gemini_empty_stream_retries_once_and_sums_usage(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(state, "max_connection_retries", 2)
+    empty = {
+        "id": "empty-1",
+        "model": "gemini-4-neon",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": None}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 80}},
+    }
+    good = [
+        {"id": "ans-2", "model": "gemini-4-neon", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hi"}}]},
+        {
+            "id": "ans-2",
+            "model": "gemini-4-neon",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 4, "prompt_tokens_details": {"cached_tokens": 40}},
+        },
+    ]
+    responses = [_sse_stream([empty]), _sse_stream(good)]
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(kwargs["data"])
+        return responses[len(calls) - 1]
+
+    monkeypatch.setattr(upstream_lib, "post", post)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        body = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+
+    assert len(calls) == 2
+    assert calls[0] == calls[1]
+    events = _parse_anthropic_sse(body)
+    starts = [e for e in events if e["type"] == "message_start"]
+    assert len(starts) == 1
+    assert starts[0]["message"]["id"] == "ans-2"
+    assert any(e.get("delta", {}).get("text") == "Hi" for e in events)
+    assert events[-1]["type"] == "message_stop"
+    record = cache.get_record("request-id")
+    assert record["status_code"] == 200
+    assert (record["input_tokens"], record["cache_read_input_tokens"], record["output_tokens"]) == (30, 120, 34)
+
+
+def test_gemini_exhausted_empty_streams_emit_anthropic_error_and_keep_usage(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(state, "max_connection_retries", 2)
+    empty = {
+        "id": "empty-1",
+        "model": "gemini-4-neon",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": None}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 80}},
+    }
+    responses = iter([_sse_stream([empty]), _sse_stream([empty])])
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(1)
+        return next(responses)
+
+    monkeypatch.setattr(upstream_lib, "post", post)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        body = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+
+    assert len(calls) == 2
+    events = _parse_anthropic_sse(body)
+    assert events == [{
+        "type": "error",
+        "error": {
+            "type": "api_error",
+            "message": "Upstream Gemini stream ended without output or a finish reason.",
+        },
+    }]
+    record = cache.get_record("request-id")
+    assert record["status_code"] == 502
+    assert (record["input_tokens"], record["cache_read_input_tokens"], record["output_tokens"]) == (40, 160, 60)
+
+
+def test_gemini_empty_stream_guards_non_gemini_and_partial_output(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(state, "max_connection_retries", 2)
+    empty = {
+        "id": "empty-1",
+        "model": "gpt-4.1",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": None}}],
+        "usage": {"prompt_tokens": 20, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 0}},
+    }
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(1)
+        return _sse_stream([empty])
+
+    monkeypatch.setattr(upstream_lib, "post", post)
+    payload = {"model": "gpt-4.1", "max_tokens": 8, "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = anthropic.handle_translated_request(
+            payload, "non-gemini-id", time.time(), "gpt-4.1", "gpt-4.1",
+            original_request_body=payload, request_headers={},
+        )
+        body = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    assert len(calls) == 1
+    assert "event: error" not in body
+    assert cache.get_record("non-gemini-id")["status_code"] == 200
+
+    # Incomplete Gemini stream (no [DONE]) must flush without replaying.
+    calls.clear()
+    monkeypatch.setattr(upstream_lib, "post", lambda *a, **kw: (calls.append(1) or _sse_stream([empty], done=False)))
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        body = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    assert len(calls) == 1
+    assert "event: message_start" in body
+    assert "event: error" not in body
+
+
+def test_streamed_connection_error_retries_and_succeeds(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(state, "max_connection_retries", 2)
+    monkeypatch.setattr(messages_via_chat.time, "sleep", lambda _: None)
+    refreshes = []
+    monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: refreshes.append(1))
+    good_chunk = {
+        "id": "ok-1",
+        "model": "gemini-4-neon",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Recovered"}, "finish_reason": "stop"}],
+    }
+    attempts = []
+
+    def post(url, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise requests.exceptions.ConnectionError("transient reset")
+        return _sse_stream([good_chunk])
+
+    monkeypatch.setattr(upstream_lib, "post", post)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        body = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+
+    assert len(attempts) == 2
+    assert len(refreshes) == 1
+    assert '"text": "Recovered"' in body
+    assert cache.get_record("request-id")["status_code"] == 200
+
+
+def test_streamed_orphaned_tool_result_recovers_and_logs_error(translated, monkeypatch):
+    app, cache = translated
+    logged_errors = []
+    monkeypatch.setattr(messages_via_chat, "log_error_request", lambda *args: logged_errors.append(args))
+
+    orphan_err = json.dumps({
+        "error": {
+            "message": "unexpected `tool_use_id` found in `tool_result` blocks: toolu_orphan. Each `tool_result` block must have a corresponding `tool_use` block."
+        }
+    })
+    good_chunk = {
+        "id": "ok-2",
+        "model": "gemini-4-neon",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Cleaned"}, "finish_reason": "stop"}],
+    }
+    sent_bodies = []
+    responses = iter([upstream_response(400, orphan_err), _sse_stream([good_chunk])])
+
+    def post(url, **kwargs):
+        sent_bodies.append(json.loads(kwargs["data"].decode("utf-8")))
+        return next(responses)
+
+    monkeypatch.setattr(upstream_lib, "post", post)
+    payload = {
+        "model": "gemini-4-neon",
+        "max_tokens": 16,
+        "stream": True,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_orphan", "content": "stale"},
+                    {"type": "text", "text": "continue"},
+                ],
+            }
+        ],
+    }
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = anthropic.handle_translated_request(
+            payload, "orphan-id", time.time(), "gemini-4-neon", "gemini-4-neon",
+            original_request_body=payload, request_headers={},
+        )
+        body = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+
+    assert len(logged_errors) == 1
+    assert len(sent_bodies) == 2
+    assert any(m.get("role") == "tool" for m in sent_bodies[0]["messages"])
+    assert not any(m.get("role") == "tool" for m in sent_bodies[1]["messages"])
+    assert '"text": "Cleaned"' in body
+    assert cache.get_record("orphan-id")["status_code"] == 200
+

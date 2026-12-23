@@ -17,6 +17,7 @@ from flask import Response, jsonify, stream_with_context
 from ....analytics.counters import counters
 from ....analytics.live_stats import is_output_event
 from ....copilot import upstream
+from ....copilot.chat_conventions import is_empty_gemini_chat_chunk as _is_empty_gemini_chat_chunk
 from ....state import state
 from ....storage.cache import cache
 from ....storage.diagnostics import log_error_request
@@ -24,29 +25,6 @@ from ...common.handler import PathHandler, PreparedRequest, RequestContext
 from ...common.keepalive import KEEPALIVE, iter_lines_with_keepalive
 from ..chat_via_responses.bridge import _normalize_stream_tool_calls
 from ..messages_via_chat.bridge import reconstruct_openai_response_from_chunks
-
-
-def _is_empty_gemini_chat_chunk(chunk: Dict) -> bool:
-    """Whether a chunk contains only role/usage metadata, with no model output."""
-    if not isinstance(chunk, dict) or chunk.get("error"):
-        return False
-    choices = chunk.get("choices")
-    if not isinstance(choices, list):
-        return False
-    for choice in choices:
-        if not isinstance(choice, dict) or choice.get("finish_reason"):
-            return False
-        if any(value for key, value in choice.items() if key not in ("index", "delta", "finish_reason")):
-            return False
-        delta = choice.get("delta")
-        if delta is not None and not isinstance(delta, dict):
-            return False
-        delta = delta or {}
-        if any(value for key, value in delta.items() if key != "role"):
-            return False
-        if delta.get("role") not in (None, "assistant"):
-            return False
-    return True
 
 
 def _encode_compact_json(payload: Dict) -> bytes:

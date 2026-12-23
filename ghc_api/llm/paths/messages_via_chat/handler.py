@@ -18,10 +18,14 @@ from flask import Response, jsonify, stream_with_context
 from ....analytics.counters import counters
 from ....analytics.live_stats import is_output_event
 from ....copilot import upstream
-from ....copilot.chat_conventions import add_cache_breakpoints, interaction_headers
+from ....copilot.chat_conventions import (
+    add_cache_breakpoints,
+    interaction_headers,
+    is_empty_gemini_chat_chunk,
+)
 from ....state import state
 from ....storage.cache import cache
-from ....storage.diagnostics import log_error_request, log_tool_result_cleanup
+from ....storage.diagnostics import log_connection_retry, log_error_request, log_tool_result_cleanup
 from ...common import messages_recovery as web_search_fallback
 from ...common.handler import PathHandler, PreparedRequest, RequestContext
 from ...common.keepalive import (
@@ -397,120 +401,257 @@ def stream_messages_via_chat(
         total_output_tokens = 0
         total_input_tokens = 0
         total_cache_read_input_tokens = 0
+        failed_input_tokens = failed_output_tokens = failed_cache_read_tokens = 0
         error_occurred = False
         status_code = 200
         output_started = False
+        current_anthropic_payload = anthropic_payload
         final_openai_payload = openai_payload
+        current_body_bytes = (
+            request_body_bytes if request_body_bytes is not None
+            else _translated_chat_body(openai_payload)
+        )
         final_request_size = request_size
         upstream_error = None
         anthropic_error = None
         upstream_error_size = 0
+        cleanup_log_entry = None
         pending_response = None
         response = None
+
+        def send_with_connection_retries(body_bytes: bytes) -> Generator[str, None, requests.Response]:
+            nonlocal pending_response
+            connection_retries = max(0, state.max_connection_retries)
+            for conn_attempt in range(connection_retries + 1):
+                try:
+                    pending_response = BackgroundResult(
+                        lambda b=body_bytes: _post_translated_chat(headers, b, stream=True),
+                        label="messages_translated",
+                    )
+                    resp = yield from _wait_anthropic_response_with_ping(pending_response)
+                    pending_response = None
+                    return resp
+                except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError) as exc:
+                    pending_response = None
+                    log_connection_retry(
+                        request_id, "/v1/messages (translated)", conn_attempt, connection_retries, exc
+                    )
+                    if conn_attempt < connection_retries:
+                        upstream.ensure_copilot_token()
+                        print(
+                            f"[Stream Anthropic] Connection error (attempt {conn_attempt + 1}/{connection_retries + 1}) "
+                            f"for request {request_id}: {type(exc).__name__}: {exc}"
+                        )
+                        time.sleep(min(2 ** conn_attempt, 8))
+                        continue
+                    raise
+
+        def read_error_text(resp: requests.Response) -> Generator[str, None, str]:
+            nonlocal pending_response
+            pending_response = BackgroundResult(lambda: resp.text, label="messages_translated")
+            text = yield from _wait_anthropic_response_with_ping(pending_response)
+            pending_response = None
+            return text
 
         try:
             cache.update_request_state(request_id, cache.STATE_SENDING)
 
-            pending_response = BackgroundResult(
-                lambda: _post_translated_chat(
-                    headers,
-                    request_body_bytes if request_body_bytes is not None
-                    else _translated_chat_body(openai_payload),
-                    stream=True,
-                ),
-                label="messages_translated",
-            )
-            response = yield from _wait_anthropic_response_with_ping(pending_response)
-            pending_response = None
-            status_code = response.status_code
             response_text = None
-            if not response.ok:
-                pending_response = BackgroundResult(lambda: response.text, label="messages_translated")
-                response_text = yield from _wait_anthropic_response_with_ping(pending_response)
-                pending_response = None
+            for recovery_attempt in range(MessagesViaChatHandler.max_recovery_attempts + 1):
+                response = yield from send_with_connection_retries(current_body_bytes)
+                status_code = response.status_code
+                if response.ok:
+                    break
 
-            if (
-                not response.ok
-                and state.enable_web_search_proxy
-                and web_search_fallback.has_web_search_tool(anthropic_payload)
-                and web_search_fallback.is_web_search_unsupported_error(response.status_code, response_text)
-            ):
-                print(f"[Stream Anthropic] Web search unsupported, applying search proxy fallback for request {request_id}")
-                modified_payload = web_search_fallback.apply_web_search_fallback(
-                    anthropic_payload, state.web_search_proxy_endpoint
+                response_text = yield from read_error_text(response)
+                log_error_request(
+                    "/v1/messages", current_anthropic_payload, response_text, status_code, client_ip
                 )
-                new_openai_payload = _translated_openai_payload(modified_payload)
-                final_openai_payload = new_openai_payload
-                new_request_body = _translated_chat_body(new_openai_payload)
-                final_request_size = len(new_request_body)
+
+                if recovery_attempt >= MessagesViaChatHandler.max_recovery_attempts:
+                    break
+
+                next_payload = None
+                if (
+                    state.enable_web_search_proxy
+                    and web_search_fallback.has_web_search_tool(current_anthropic_payload)
+                    and web_search_fallback.is_web_search_unsupported_error(status_code, response_text)
+                ):
+                    print(f"[Stream Anthropic] Web search unsupported, applying search proxy fallback for request {request_id}")
+                    next_payload = web_search_fallback.apply_web_search_fallback(
+                        current_anthropic_payload, state.web_search_proxy_endpoint
+                    )
+                elif is_orphaned_tool_result_error(status_code, response_text):
+                    orphaned_ids = extract_orphaned_tool_use_ids(response_text)
+                    if orphaned_ids:
+                        print(f"[Stream Anthropic] Attempt {recovery_attempt + 1}: Found orphaned tool_result IDs: {orphaned_ids}")
+                        if cleanup_log_entry is None:
+                            cleanup_log_entry = {
+                                "request_id": request_id,
+                                "original_request": anthropic_payload,
+                                "error_response": response_text,
+                                "error_status_code": status_code,
+                                "orphaned_ids": list(orphaned_ids),
+                            }
+                        else:
+                            cleanup_log_entry["orphaned_ids"].extend(orphaned_ids)
+                        next_payload = dict(current_anthropic_payload)
+                        next_payload["messages"] = remove_orphaned_tool_results(
+                            current_anthropic_payload.get("messages", []), orphaned_ids
+                        )
+                        print("[Stream Anthropic] Retrying with cleaned messages...")
+
+                if next_payload is None:
+                    break
+
+                current_anthropic_payload = next_payload
+                final_openai_payload = _translated_openai_payload(current_anthropic_payload)
+                current_body_bytes = _translated_chat_body(final_openai_payload)
+                final_request_size = len(current_body_bytes)
                 cache.update_request_state(
                     request_id,
                     cache.STATE_SENDING,
-                    request_body=new_openai_payload,
+                    request_body=final_openai_payload,
                     request_size=final_request_size,
                 )
                 response.close()
-                pending_response = BackgroundResult(
-                    lambda: _post_translated_chat(headers, new_request_body, stream=True),
-                    label="messages_translated",
-                )
-                response = yield from _wait_anthropic_response_with_ping(pending_response)
-                pending_response = None
-                status_code = response.status_code
-                if not response.ok:
-                    pending_response = BackgroundResult(lambda: response.text, label="messages_translated")
-                    response_text = yield from _wait_anthropic_response_with_ping(pending_response)
-                    pending_response = None
+                response = None
 
             if not response.ok:
+                if cleanup_log_entry is not None:
+                    cleanup_log_entry["modified_request"] = current_anthropic_payload
+                    cleanup_log_entry["final_status_code"] = status_code
+                    cleanup_log_entry["final_response"] = response_text
+                    log_tool_result_cleanup(cleanup_log_entry)
                 try:
                     upstream_error_size = len(response_text.encode("utf-8"))
                     upstream_error = _parse_response_body(response)
                     anthropic_error = _translated_chat_error(upstream_error, status_code)
                 finally:
                     response.close()
+                    response = None
                 yield _anthropic_error_event(anthropic_error, status_code)
             else:
-                for line in iter_lines_with_keepalive(response, state.sse_keepalive_interval):
-                    if line is KEEPALIVE:
-                        counters.incr("ping_sent")
-                        yield 'event: ping\ndata: {"type": "ping"}\n\n'
-                        continue
+                is_gemini = translated_model.lower().startswith("gemini-")
+                max_empty_retries = 1 if is_gemini and state.max_connection_retries > 0 else 0
 
-                    if not line:
-                        continue
-
-                    line = line.decode("utf-8")
-                    if line.startswith("data: "):
-                        data = line[6:]
-                        if data == "[DONE]":
+                for empty_attempt in range(max_empty_retries + 1):
+                    if empty_attempt > 0:
+                        stream_state = AnthropicStreamState(final_openai_payload.get("model", ""))
+                        response_chunks = []
+                        total_input_tokens = total_output_tokens = total_cache_read_input_tokens = 0
+                        response = yield from send_with_connection_retries(current_body_bytes)
+                        status_code = response.status_code
+                        if not response.ok:
+                            response_text = yield from read_error_text(response)
+                            log_error_request(
+                                "/v1/messages", current_anthropic_payload, response_text, status_code, client_ip
+                            )
+                            try:
+                                upstream_error_size = len(response_text.encode("utf-8"))
+                                upstream_error = _parse_response_body(response)
+                                anthropic_error = _translated_chat_error(upstream_error, status_code)
+                            finally:
+                                response.close()
+                                response = None
+                            yield _anthropic_error_event(anthropic_error, status_code)
                             break
 
-                        try:
-                            chunk = json.loads(data)
+                    pending_chunks = []
+                    buffering = is_gemini
+                    saw_usage = False
+                    saw_done = False
+                    malformed_data = False
+                    sse_error = False
+
+                    for line in iter_lines_with_keepalive(response, state.sse_keepalive_interval):
+                        if line is KEEPALIVE:
+                            counters.incr("ping_sent")
+                            yield 'event: ping\ndata: {"type": "ping"}\n\n'
+                            continue
+
+                        if not line:
+                            continue
+
+                        line = line.decode("utf-8")
+                        if line.startswith("data: "):
+                            data = line[6:]
+                            if data == "[DONE]":
+                                saw_done = True
+                                break
+
+                            try:
+                                chunk = json.loads(data)
+                            except json.JSONDecodeError:
+                                malformed_data = True
+                                continue
+
                             if isinstance(chunk, dict) and chunk.get("error"):
                                 status_code = 502
                                 upstream_error = chunk
                                 upstream_error_size = len(data.encode("utf-8"))
                                 anthropic_error = _translated_chat_error(chunk, status_code)
                                 yield _anthropic_error_event(anthropic_error, status_code)
+                                sse_error = True
                                 break
-                            response_chunks.append(chunk)
-
-                            if not output_started and is_output_event(chunk):
-                                output_started = True
-                                cache.update_request_state(request_id, cache.STATE_RECEIVING)
 
                             if chunk.get("usage"):
+                                saw_usage = True
                                 total_output_tokens = chunk["usage"].get("completion_tokens", 0)
-                                total_cache_read_input_tokens = chunk["usage"].get("prompt_tokens_details", {}).get("cached_tokens", 0)
+                                total_cache_read_input_tokens = (chunk["usage"].get("prompt_tokens_details") or {}).get("cached_tokens", 0)
                                 total_input_tokens = chunk["usage"].get("prompt_tokens", 0) - total_cache_read_input_tokens
 
-                            events = translate_chunk_to_anthropic_events(chunk, stream_state)
-                            for event in events:
-                                yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
-                        except json.JSONDecodeError:
-                            continue
+                            if buffering:
+                                pending_chunks.append(chunk)
+                                if is_empty_gemini_chat_chunk(chunk) and len(pending_chunks) < 16:
+                                    continue
+                                buffering = False
+                                chunks_to_send = pending_chunks
+                                pending_chunks = []
+                            else:
+                                chunks_to_send = [chunk]
+
+                            for outgoing in chunks_to_send:
+                                response_chunks.append(outgoing)
+                                if not output_started and is_output_event(outgoing):
+                                    output_started = True
+                                    cache.update_request_state(request_id, cache.STATE_RECEIVING)
+                                events = translate_chunk_to_anthropic_events(outgoing, stream_state)
+                                for event in events:
+                                    yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+
+                    response.close()
+                    response = None
+
+                    if sse_error:
+                        break
+
+                    empty_finished_stream = buffering and saw_usage and saw_done and not malformed_data
+                    if empty_finished_stream and empty_attempt < max_empty_retries:
+                        failed_input_tokens += total_input_tokens
+                        failed_output_tokens += total_output_tokens
+                        failed_cache_read_tokens += total_cache_read_input_tokens
+                        continue
+                    if empty_finished_stream:
+                        error_occurred = True
+                        status_code = 502
+                        anthropic_error = {
+                            "type": "error",
+                            "error": {
+                                "type": "api_error",
+                                "message": "Upstream Gemini stream ended without output or a finish reason.",
+                            },
+                        }
+                        upstream_error_size = len(json.dumps(anthropic_error).encode("utf-8"))
+                        yield _anthropic_error_event(anthropic_error, status_code)
+                        break
+
+                    for outgoing in pending_chunks:
+                        response_chunks.append(outgoing)
+                        events = translate_chunk_to_anthropic_events(outgoing, stream_state)
+                        for event in events:
+                            yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+                    break
 
         except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError) as e:
             error_occurred = True
@@ -541,11 +682,14 @@ def stream_messages_via_chat(
             if response is not None:
                 response.close()
 
+        total_input_tokens += failed_input_tokens
+        total_output_tokens += failed_output_tokens
+        total_cache_read_input_tokens += failed_cache_read_tokens
         duration = round(time.time() - start_time, 2)
 
         reconstructed_openai = reconstruct_openai_response_from_chunks(response_chunks)
         anthropic_response = anthropic_error or (
-            translate_openai_to_anthropic(reconstructed_openai, openai_payload.get("model"))
+            translate_openai_to_anthropic(reconstructed_openai, final_openai_payload.get("model"))
             if reconstructed_openai else {}
         )
         if error_occurred and not anthropic_response:

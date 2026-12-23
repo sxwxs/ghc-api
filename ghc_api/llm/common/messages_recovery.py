@@ -161,7 +161,7 @@ def extract_orphaned_tool_use_ids(error_response: str) -> List[str]:
         end_idx = start_idx
         while end_idx < len(error_response):
             char = error_response[end_idx]
-            if char in ".  \"\\'\\n":
+            if char in ". \"'\\\n":
                 break
             end_idx += 1
         tool_id = error_response[start_idx:end_idx].strip()

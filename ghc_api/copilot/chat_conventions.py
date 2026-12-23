@@ -164,6 +164,29 @@ def interaction_headers(session: Optional[str], turn: int, request_id: Optional[
     return headers
 
 
+def is_empty_gemini_chat_chunk(chunk: Any) -> bool:
+    """Whether a Chat Completions SSE chunk contains only role/usage metadata, with no model output."""
+    if not isinstance(chunk, dict) or chunk.get("error"):
+        return False
+    choices = chunk.get("choices")
+    if not isinstance(choices, list):
+        return False
+    for choice in choices:
+        if not isinstance(choice, dict) or choice.get("finish_reason"):
+            return False
+        if any(value for key, value in choice.items() if key not in ("index", "delta", "finish_reason")):
+            return False
+        delta = choice.get("delta")
+        if delta is not None and not isinstance(delta, dict):
+            return False
+        delta = delta or {}
+        if any(value for key, value in delta.items() if key != "role"):
+            return False
+        if delta.get("role") not in (None, "assistant"):
+            return False
+    return True
+
+
 __all__ = [
     "AGENT_INTERACTION_TYPE",
     "CHAT_REASONING_PROFILE",
@@ -174,5 +197,6 @@ __all__ = [
     "chat_reasoning_opaque",
     "interaction_headers",
     "is_chat_reasoning_for",
+    "is_empty_gemini_chat_chunk",
     "reasoning_fields",
 ]
