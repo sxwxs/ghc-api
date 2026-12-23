@@ -210,19 +210,113 @@ def translate_anthropic_to_openai(payload: Dict) -> Dict:
     return openai_payload
 
 
+_SCHEMA_DICT_KEYS = ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas")
+_SCHEMA_LIST_KEYS = ("anyOf", "oneOf", "allOf", "prefixItems")
+_SCHEMA_SINGLE_KEYS = ("additionalProperties", "additionalItems", "contains", "not", "if", "then", "else", "propertyNames")
+
+
+def _type_includes(schema_type: Any, target: str) -> bool:
+    return schema_type == target or (isinstance(schema_type, list) and target in schema_type)
+
+
+def _normalize_schema_node(node: Any) -> Any:
+    """Recursively normalize a JSON Schema node without mutating the input."""
+    if not isinstance(node, dict):
+        return node
+
+    out: Dict[str, Any] = {}
+    for k, v in node.items():
+        if k in _SCHEMA_DICT_KEYS and isinstance(v, dict):
+            out[k] = {pk: _normalize_schema_node(pv) for pk, pv in v.items()}
+        elif k in _SCHEMA_LIST_KEYS and isinstance(v, list):
+            out[k] = [_normalize_schema_node(item) for item in v]
+        elif k == "items":
+            if isinstance(v, dict):
+                out[k] = _normalize_schema_node(v)
+            elif isinstance(v, list):
+                out[k] = [_normalize_schema_node(item) for item in v]
+            else:
+                out[k] = v
+        elif k in _SCHEMA_SINGLE_KEYS and isinstance(v, dict):
+            out[k] = _normalize_schema_node(v)
+        elif isinstance(v, list):
+            out[k] = list(v)
+        else:
+            out[k] = v
+
+    # Gemini rejects ``enum`` placed directly on an ``array`` node; move element
+    # enum values down into ``items.enum`` when compatible.
+    if _type_includes(out.get("type"), "array") and "enum" in out:
+        arr_enum = out.pop("enum")
+        items = out.get("items")
+        if (
+            isinstance(items, dict)
+            and "enum" not in items
+            and isinstance(arr_enum, list)
+            and (_type_includes(items.get("type"), "array") or not any(isinstance(x, list) for x in arr_enum))
+        ):
+            items["enum"] = arr_enum
+
+    # Gemini rejects ``anyOf``/``oneOf`` object unions paired with sibling
+    # ``type``/``required`` when the union node itself has no ``properties``.
+    # Push ``type: "object"`` and ``required`` down into each object branch and
+    # preserve nullability as a ``{"type": "null"}`` branch. Nodes that declare
+    # ``properties`` alongside ``anyOf``/``oneOf`` (e.g. "at least one of these
+    # fields is required") must keep their sibling ``type`` and are left alone.
+    if "properties" not in out:
+        for comb in ("anyOf", "oneOf"):
+            branches = out.get(comb)
+            if not isinstance(branches, list) or not any(
+                isinstance(br, dict) and ("properties" in br or _type_includes(br.get("type"), "object"))
+                for br in branches
+            ):
+                continue
+            node_type = out.get("type")
+            is_object = _type_includes(node_type, "object")
+            if not is_object and "required" not in out:
+                continue
+            extra_types = [t for t in node_type if t != "object"] if isinstance(node_type, list) else []
+            if is_object:
+                out.pop("type", None)
+            sib_req = out.pop("required", None)
+            for br in branches:
+                if isinstance(br, dict) and ("properties" in br or _type_includes(br.get("type"), "object")):
+                    if "properties" in br and "type" not in br:
+                        br["type"] = "object"
+                    if isinstance(sib_req, list) and sib_req:
+                        br_req = list(br.get("required") or [])
+                        for req_key in sib_req:
+                            if req_key not in br_req:
+                                br_req.append(req_key)
+                        br["required"] = br_req
+            for extra_type in extra_types:
+                if not any(isinstance(br, dict) and br.get("type") == extra_type for br in branches):
+                    branches.append({"type": extra_type})
+
+    if (
+        _type_includes(out.get("type"), "object")
+        and "properties" not in out
+        and "anyOf" not in out
+        and "oneOf" not in out
+    ):
+        out["properties"] = {}
+
+    return out
+
+
 def normalize_tool_parameters_schema(schema: Any) -> Dict[str, Any]:
     """Normalize Anthropic tool input_schema for OpenAI / Gemini chat/completions.
 
-    Some MCP tools emit {"type": "object", "additionalProperties": false} without
-    a "properties" key, which upstream chat/completions backends reject with 400.
+    Recursively fixes JSON Schema shapes that strict upstream backends reject
+    with HTTP 400:
+    - ``object`` nodes missing ``properties`` (at root or nested depth),
+    - ``enum`` placed on an ``array`` node instead of its ``items``,
+    - ``anyOf``/``oneOf`` object unions with sibling ``type``/``required`` and
+      no ``properties`` on the union node itself.
     """
     if not isinstance(schema, dict) or not schema:
         return {"type": "object", "properties": {}}
-    if schema.get("type") == "object" and "properties" not in schema:
-        normalized = dict(schema)
-        normalized["properties"] = {}
-        return normalized
-    return schema
+    return _normalize_schema_node(schema)
 
 
 def _anthropic_image_to_openai_part(block: Dict[str, Any]) -> Dict[str, Any]:
@@ -588,9 +682,17 @@ def translate_chunk_to_anthropic_events(chunk: Dict, stream_state: AnthropicStre
     # Handle finish
     if choice.get("finish_reason"):
         _close_open_block(events, stream_state)
-        if stream_state.reasoning_opaque and not stream_state.reasoning_opaque_signed:
-            # The opaque value arrived after the visible output started: carry
-            # it in a trailing empty thinking block.
+        if (
+            stream_state.reasoning_opaque
+            and not stream_state.reasoning_opaque_signed
+            and (choice.get("finish_reason") == "tool_calls" or bool(stream_state.tool_calls))
+        ):
+            # On tool-calling turns, carry a late opaque value in a trailing
+            # empty thinking block so Gemini's required thought signature still
+            # round-trips. On text-only stop turns the signature is optional,
+            # while a trailing thinking block after text breaks Anthropic
+            # clients (e.g. Claude Code WebFetch and `claude -p`) that read the
+            # final content block.
             _open_thinking_block(events, stream_state)
             _close_open_block(events, stream_state)
 

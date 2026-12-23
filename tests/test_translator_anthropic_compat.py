@@ -96,11 +96,153 @@ def test_tool_result_text_blocks_joined_to_string():
 
 
 def test_tool_parameters_schema_adds_empty_properties_for_object():
-    raw = {"type": "object", "additionalProperties": False}
+    raw = {
+        "type": "object",
+        "properties": {
+            "nested": {"type": "object", "additionalProperties": False},
+            "nullable_nested": {"type": ["object", "null"]},
+        },
+        "additionalProperties": False,
+    }
     normalized = normalize_tool_parameters_schema(raw)
-    assert normalized == {"type": "object", "additionalProperties": False, "properties": {}}
-    # Original dict should not be mutated
-    assert "properties" not in raw
+    assert normalized["properties"]["nested"] == {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {},
+    }
+    assert normalized["properties"]["nullable_nested"] == {
+        "type": ["object", "null"],
+        "properties": {},
+    }
+    # Original nested dicts should not be mutated
+    assert "properties" not in raw["properties"]["nested"]
+
+    root_only = {"type": "object", "additionalProperties": False}
+    assert normalize_tool_parameters_schema(root_only) == {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {},
+    }
+    assert "properties" not in root_only
+
+
+def test_tool_parameters_schema_moves_array_enum_into_items():
+    raw = {
+        "type": "object",
+        "properties": {
+            "priorities": {
+                "type": ["array", "null"],
+                "enum": [0, 1, 2, 3],
+                "items": {"type": "integer"},
+            },
+            "already_on_items": {
+                "type": "array",
+                "enum": ["a", "b"],
+                "items": {"type": "string", "enum": ["a", "b", "c"]},
+            },
+            "whole_array_enum": {
+                "type": "array",
+                "enum": [["a"], ["b"]],
+                "items": {"type": "string"},
+            },
+        },
+    }
+    normalized = normalize_tool_parameters_schema(raw)
+    assert normalized["properties"]["priorities"] == {
+        "type": ["array", "null"],
+        "items": {"type": "integer", "enum": [0, 1, 2, 3]},
+    }
+    assert normalized["properties"]["already_on_items"] == {
+        "type": "array",
+        "items": {"type": "string", "enum": ["a", "b", "c"]},
+    }
+    # Enum of whole arrays must not be copied into scalar items.enum
+    assert normalized["properties"]["whole_array_enum"] == {
+        "type": "array",
+        "items": {"type": "string"},
+    }
+    # Original schema is untouched
+    assert raw["properties"]["priorities"]["enum"] == [0, 1, 2, 3]
+    assert "enum" not in raw["properties"]["priorities"]["items"]
+
+
+def test_tool_parameters_schema_normalizes_object_union_without_properties():
+    raw = {
+        "type": "object",
+        "properties": {
+            "filters": {
+                "type": ["array", "null"],
+                "items": {
+                    "type": ["object", "null"],
+                    "required": ["kind"],
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "kind": {"const": "alpha"},
+                                "limit": {"type": ["integer", "null"]},
+                            },
+                            "required": ["limit"],
+                        },
+                        {
+                            "properties": {
+                                "kind": {"const": "beta"},
+                            },
+                        },
+                    ],
+                },
+            },
+            # Must stay untouched: node declares properties + anyOf constraint
+            "at_least_one": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "title": {"type": "string"},
+                },
+                "anyOf": [
+                    {"required": ["id"]},
+                    {"required": ["title"]},
+                ],
+            },
+            # Must stay untouched: non-object union
+            "label": {
+                "type": "string",
+                "anyOf": [{"minLength": 1}, {"const": ""}],
+            },
+            # Property names that match JSON Schema keywords are not treated as schema nodes
+            "type": {"type": "string"},
+            "enum": {"type": "integer"},
+        },
+    }
+    normalized = normalize_tool_parameters_schema(raw)
+
+    filter_item = normalized["properties"]["filters"]["items"]
+    assert "type" not in filter_item
+    assert "required" not in filter_item
+    assert filter_item["anyOf"] == [
+        {
+            "type": "object",
+            "properties": {
+                "kind": {"const": "alpha"},
+                "limit": {"type": ["integer", "null"]},
+            },
+            "required": ["limit", "kind"],
+        },
+        {
+            "type": "object",
+            "properties": {
+                "kind": {"const": "beta"},
+            },
+            "required": ["kind"],
+        },
+        {"type": "null"},
+    ]
+    assert normalized["properties"]["at_least_one"] == raw["properties"]["at_least_one"]
+    assert normalized["properties"]["label"] == raw["properties"]["label"]
+    assert normalized["properties"]["type"] == {"type": "string"}
+    assert normalized["properties"]["enum"] == {"type": "integer"}
+    # Original nested schema is untouched
+    assert raw["properties"]["filters"]["items"]["type"] == ["object", "null"]
+    assert raw["properties"]["filters"]["items"]["required"] == ["kind"]
 
 
 def test_translate_tools_normalizes_schema_and_skips_tool_search_builtin():

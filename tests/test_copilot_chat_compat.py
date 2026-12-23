@@ -203,7 +203,7 @@ class AnthropicTranslationTest(unittest.TestCase):
         indexes = [e["index"] for e in events if e["type"] == "content_block_stop"]
         self.assertEqual(indexes, [0, 1])
 
-    def test_reasoning_text_streams_as_thinking_and_late_opaque_gets_trailing_block(self):
+    def test_reasoning_text_streams_as_thinking_and_late_opaque_is_omitted_on_text_stop(self):
         events = _stream([
             {"choices": [{"delta": {"role": "assistant", "reasoning_text": "**Plan**\n"}}]},
             {"choices": [{"delta": {"reasoning_text": "think"}}]},
@@ -211,11 +211,31 @@ class AnthropicTranslationTest(unittest.TestCase):
             {"choices": [{"delta": {"reasoning_opaque": "LATE"}, "finish_reason": "stop"}]},
         ])
         content = _content_from_events(events)
-        self.assertEqual([b["type"] for b in content], ["thinking", "text", "thinking"])
+        self.assertEqual([b["type"] for b in content], ["thinking", "text"])
         self.assertEqual(content[0]["thinking"], "**Plan**\nthink")
         self.assertIsNone(chat_reasoning_opaque(content[0]["signature"], MODEL))
         self.assertTrue(is_chat_reasoning_for(content[0]["signature"], MODEL))
         self.assertEqual(content[1]["text"], "Answer")
+
+    def test_late_opaque_without_reasoning_text_is_omitted_on_text_stop(self):
+        events = _stream([
+            {"choices": [{"delta": {"role": "assistant", "content": "PONG"}}]},
+            {"choices": [{"delta": {"reasoning_opaque": "LATE"}, "finish_reason": "stop"}]},
+        ])
+        content = _content_from_events(events)
+        self.assertEqual([b["type"] for b in content], ["text"])
+        self.assertEqual(content[0]["text"], "PONG")
+
+    def test_late_opaque_gets_trailing_block_on_tool_calls(self):
+        events = _stream([
+            {"choices": [{"delta": {"role": "assistant", "content": "Checking"}}]},
+            {"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "id": "call_1", "type": "function", "function": {"name": "record", "arguments": "{}"}},
+            ]}}]},
+            {"choices": [{"delta": {"reasoning_opaque": "LATE"}, "finish_reason": "tool_calls"}]},
+        ])
+        content = _content_from_events(events)
+        self.assertEqual([b["type"] for b in content], ["text", "tool_use", "thinking"])
         self.assertEqual((content[2]["thinking"], chat_reasoning_opaque(content[2]["signature"], MODEL)), ("", "LATE"))
 
     def test_plain_stream_is_unchanged(self):
