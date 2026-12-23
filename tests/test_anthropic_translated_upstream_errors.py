@@ -501,23 +501,84 @@ def test_gemini_empty_stream_guards_non_gemini_and_partial_output(translated, mo
     assert "event: message_start" in body
     assert "event: error" not in body
 
+    # Stream with visible output followed by an empty chunk must not replay.
+    calls.clear()
+    partial = {
+        "id": "partial-1",
+        "model": "gemini-4-neon",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": "partial"}}],
+    }
+    monkeypatch.setattr(upstream_lib, "post", lambda *a, **kw: (calls.append(1) or _sse_stream([partial, empty])))
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        body = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    assert len(calls) == 1
+    assert '"text": "partial"' in body
+    assert "event: error" not in body
 
-def test_streamed_connection_error_retries_and_succeeds(translated, monkeypatch):
+
+def test_gemini_empty_stream_failed_retry_preserves_first_attempt_usage(translated, monkeypatch):
+    app, cache = translated
+    monkeypatch.setattr(state, "max_connection_retries", 1)
+    monkeypatch.setattr(messages_via_chat.time, "sleep", lambda _: None)
+    monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: None)
+    empty = {
+        "id": "empty-1",
+        "model": "gemini-4-neon",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": None}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 80}},
+    }
+
+    # Retry failing with ConnectionError keeps first attempt's usage.
+    calls = []
+
+    def post_conn_err(url, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return _sse_stream([empty])
+        raise requests.exceptions.ConnectionError("reset on retry")
+
+    monkeypatch.setattr(upstream_lib, "post", post_conn_err)
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    record = cache.get_record("request-id")
+    assert record["status_code"] == 504
+    assert (record["input_tokens"], record["cache_read_input_tokens"], record["output_tokens"]) == (20, 80, 30)
+
+    # Retry failing with HTTP 429 also keeps first attempt's usage.
+    responses = iter([_sse_stream([empty]), upstream_response(429, '{"error":{"message":"rate limited"}}')])
+    monkeypatch.setattr(upstream_lib, "post", lambda *a, **kw: next(responses))
+    with app.test_request_context("/v1/messages", method="POST"):
+        response = invoke(True)
+        body = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
+    assert '"message": "rate limited"' in body
+    record = cache.get_record("request-id")
+    assert record["status_code"] == 429
+    assert (record["input_tokens"], record["cache_read_input_tokens"], record["output_tokens"]) == (20, 80, 30)
+
+
+def test_streamed_connection_error_retries_and_refreshes_auth_header(translated, monkeypatch):
     app, cache = translated
     monkeypatch.setattr(state, "max_connection_retries", 2)
+    monkeypatch.setattr(state, "copilot_token", "stale-token")
+    monkeypatch.setattr(upstream_lib, "get_copilot_headers", lambda *_: {"Authorization": "Bearer stale-token"})
     monkeypatch.setattr(messages_via_chat.time, "sleep", lambda _: None)
-    refreshes = []
-    monkeypatch.setattr(upstream_lib, "ensure_copilot_token", lambda: refreshes.append(1))
+
+    def refresh_token():
+        state.copilot_token = "fresh-token"
+
+    monkeypatch.setattr(upstream_lib, "ensure_copilot_token", refresh_token)
     good_chunk = {
         "id": "ok-1",
         "model": "gemini-4-neon",
         "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Recovered"}, "finish_reason": "stop"}],
     }
-    attempts = []
+    sent_auth = []
 
     def post(url, **kwargs):
-        attempts.append(1)
-        if len(attempts) == 1:
+        sent_auth.append(kwargs["headers"].get("Authorization"))
+        if len(sent_auth) == 1:
             raise requests.exceptions.ConnectionError("transient reset")
         return _sse_stream([good_chunk])
 
@@ -526,16 +587,20 @@ def test_streamed_connection_error_retries_and_succeeds(translated, monkeypatch)
         response = invoke(True)
         body = "".join(part.decode() if isinstance(part, bytes) else part for part in response.response)
 
-    assert len(attempts) == 2
-    assert len(refreshes) == 1
+    assert sent_auth == ["Bearer stale-token", "Bearer fresh-token"]
     assert '"text": "Recovered"' in body
     assert cache.get_record("request-id")["status_code"] == 200
 
 
-def test_streamed_orphaned_tool_result_recovers_and_logs_error(translated, monkeypatch):
+def test_streamed_orphaned_tool_result_recovers_even_if_error_log_fails(translated, monkeypatch):
     app, cache = translated
     logged_errors = []
-    monkeypatch.setattr(messages_via_chat, "log_error_request", lambda *args: logged_errors.append(args))
+
+    def failing_log(*args):
+        logged_errors.append(args)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(messages_via_chat, "log_error_request", failing_log)
 
     orphan_err = json.dumps({
         "error": {

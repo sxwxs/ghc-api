@@ -418,6 +418,13 @@ def stream_messages_via_chat(
         cleanup_log_entry = None
         pending_response = None
         response = None
+        outgoing_headers = dict(headers)
+
+        def safe_log_error_request(payload: Dict, error_text: str, code: int) -> None:
+            try:
+                log_error_request("/v1/messages", payload, error_text, code, client_ip)
+            except Exception as exc:
+                print(f"[Stream Anthropic] Failed to write error log for request {request_id}: {exc}")
 
         def send_with_connection_retries(body_bytes: bytes) -> Generator[str, None, requests.Response]:
             nonlocal pending_response
@@ -425,7 +432,7 @@ def stream_messages_via_chat(
             for conn_attempt in range(connection_retries + 1):
                 try:
                     pending_response = BackgroundResult(
-                        lambda b=body_bytes: _post_translated_chat(headers, b, stream=True),
+                        lambda b=body_bytes, h=dict(outgoing_headers): _post_translated_chat(h, b, stream=True),
                         label="messages_translated",
                     )
                     resp = yield from _wait_anthropic_response_with_ping(pending_response)
@@ -438,6 +445,8 @@ def stream_messages_via_chat(
                     )
                     if conn_attempt < connection_retries:
                         upstream.ensure_copilot_token()
+                        if state.copilot_token:
+                            outgoing_headers["Authorization"] = f"Bearer {state.copilot_token}"
                         print(
                             f"[Stream Anthropic] Connection error (attempt {conn_attempt + 1}/{connection_retries + 1}) "
                             f"for request {request_id}: {type(exc).__name__}: {exc}"
@@ -464,9 +473,7 @@ def stream_messages_via_chat(
                     break
 
                 response_text = yield from read_error_text(response)
-                log_error_request(
-                    "/v1/messages", current_anthropic_payload, response_text, status_code, client_ip
-                )
+                safe_log_error_request(current_anthropic_payload, response_text, status_code)
 
                 if recovery_attempt >= MessagesViaChatHandler.max_recovery_attempts:
                     break
@@ -544,9 +551,7 @@ def stream_messages_via_chat(
                         status_code = response.status_code
                         if not response.ok:
                             response_text = yield from read_error_text(response)
-                            log_error_request(
-                                "/v1/messages", current_anthropic_payload, response_text, status_code, client_ip
-                            )
+                            safe_log_error_request(current_anthropic_payload, response_text, status_code)
                             try:
                                 upstream_error_size = len(response_text.encode("utf-8"))
                                 upstream_error = _parse_response_body(response)
@@ -628,11 +633,16 @@ def stream_messages_via_chat(
 
                     empty_finished_stream = buffering and saw_usage and saw_done and not malformed_data
                     if empty_finished_stream and empty_attempt < max_empty_retries:
+                        print(
+                            f"[Stream Anthropic] Empty Gemini stream for request {request_id}, "
+                            f"retrying ({empty_attempt + 1}/{max_empty_retries})..."
+                        )
                         failed_input_tokens += total_input_tokens
                         failed_output_tokens += total_output_tokens
                         failed_cache_read_tokens += total_cache_read_input_tokens
                         continue
                     if empty_finished_stream:
+                        print(f"[Stream Anthropic] Empty Gemini stream exhausted retries for request {request_id}")
                         error_occurred = True
                         status_code = 502
                         anthropic_error = {
