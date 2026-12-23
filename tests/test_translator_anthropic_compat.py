@@ -330,6 +330,7 @@ def test_mid_conversation_system_and_developer_messages_preserved():
             {"role": "developer", "content": "Developer guidance"},
             {"role": "system", "content": ""},
             {"role": "system", "content": []},
+            {"role": "system", "content": [{"type": "text", "text": ""}, {"type": "text", "text": ""}]},
         ],
     }
 
@@ -368,6 +369,13 @@ def test_mid_conversation_system_messages_apply_remove_filter(monkeypatch):
             {"role": "system", "content": "keep [REMOVE] this"},
             {"role": "system", "content": "[REMOVE]"},
             {"role": "system", "content": [{"type": "text", "text": "block [REMOVE] text"}]},
+            {
+                "role": "system",
+                "content": [
+                    {"type": "text", "text": "[REMOVE]"},
+                    {"type": "image", "source": {"type": "url", "url": "https://example.com/s.png"}},
+                ],
+            },
         ],
     }
 
@@ -376,5 +384,9 @@ def test_mid_conversation_system_messages_apply_remove_filter(monkeypatch):
         {"role": "user", "content": "hi"},
         {"role": "system", "content": "keep  this"},
         {"role": "system", "content": "block  text"},
+        {
+            "role": "system",
+            "content": [{"type": "image_url", "image_url": {"url": "https://example.com/s.png"}}],
+        },
     ]
 
