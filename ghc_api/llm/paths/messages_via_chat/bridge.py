@@ -50,10 +50,18 @@ def apply_tool_result_suffix_filter(content: str) -> str:
     return content
 
 
+def _wrap_system_reminder(text: str) -> str:
+    """Wrap mid-conversation system text in <system-reminder> tags unless already wrapped."""
+    if text.lstrip().startswith("<system-reminder>"):
+        return text
+    return f"<system-reminder>\n{text}\n</system-reminder>"
+
+
 def translate_anthropic_to_openai(payload: Dict) -> Dict:
     """Translate Anthropic API format to OpenAI format"""
     messages = []
     model = translate_model_name(payload.get("model", ""))
+    is_gemini = isinstance(model, str) and model.lower().startswith("gemini-")
 
     # Handle system prompt
     system = payload.get("system")
@@ -151,27 +159,36 @@ def translate_anthropic_to_openai(payload: Dict) -> Dict:
                 messages.append({"role": "assistant", "content": content})
 
         elif role in ("system", "developer"):
+            # Copilot's Gemini Chat Completions adapter hoists every
+            # role="system" message into top-level systemInstruction, which
+            # busts conversation-history prompt caching and breaks chronological
+            # ordering for mid-conversation notifications. Keep them in-place
+            # as user messages wrapped in <system-reminder> on Gemini models.
+            target_role = "user" if is_gemini else "system"
             if isinstance(content, list):
                 translated_content = translate_content_blocks(content)
                 if isinstance(translated_content, str):
                     filtered = apply_system_prompt_filters(translated_content)
                     if filtered.strip():
-                        messages.append({"role": "system", "content": filtered})
+                        text = _wrap_system_reminder(filtered) if is_gemini else filtered
+                        messages.append({"role": target_role, "content": text})
                 elif isinstance(translated_content, list):
                     filtered_parts = []
                     for part in translated_content:
                         if isinstance(part, dict) and part.get("type") == "text":
                             filtered_text = apply_system_prompt_filters(part.get("text", ""))
                             if filtered_text.strip():
-                                filtered_parts.append({**part, "text": filtered_text})
+                                text = _wrap_system_reminder(filtered_text) if is_gemini else filtered_text
+                                filtered_parts.append({**part, "text": text})
                         else:
                             filtered_parts.append(part)
                     if filtered_parts:
-                        messages.append({"role": "system", "content": filtered_parts})
+                        messages.append({"role": target_role, "content": filtered_parts})
             elif isinstance(content, str) and content:
                 filtered = apply_system_prompt_filters(content)
                 if filtered.strip():
-                    messages.append({"role": "system", "content": filtered})
+                    text = _wrap_system_reminder(filtered) if is_gemini else filtered
+                    messages.append({"role": target_role, "content": text})
 
     # Build OpenAI payload
     openai_payload = {
