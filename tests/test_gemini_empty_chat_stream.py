@@ -163,3 +163,22 @@ def test_failed_retry_keeps_first_attempt_usage(stream):
     assert post.call_count == 2
     assert record["status_code"] == 504
     assert (record["input_tokens"], record["cache_read_input_tokens"], record["output_tokens"]) == (20, 80, 30)
+
+
+def test_16_plus_empty_chunks_after_flush_emit_error_without_replay(stream):
+    empty_no_usage = {"id": "empty", "model": MODEL, "choices": [
+        {"index": 0, "delta": {"content": None, "role": "assistant"}}
+    ]}
+    chunks = [empty_no_usage] * 16 + [EMPTY]
+    body, events, post, record, _ = stream([Upstream(chunks)])
+    assert post.call_count == 1
+    assert "[DONE]" not in body
+    assert len(events) == 18
+    assert events[-1] == {"error": {
+        "message": "Upstream Gemini stream ended without output or a finish reason.",
+        "type": "upstream_error",
+        "code": "empty_stream",
+    }}
+    assert record["status_code"] == 502
+    assert record["response_body"] == events[-1]
+    assert (record["input_tokens"], record["cache_read_input_tokens"], record["output_tokens"]) == (20, 80, 30)

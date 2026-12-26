@@ -17,6 +17,7 @@ from flask import Response, jsonify, stream_with_context
 from ....analytics.counters import counters
 from ....analytics.live_stats import is_output_event
 from ....copilot import upstream
+from ....copilot.chat_conventions import is_empty_gemini_chat_chunk as _is_empty_gemini_chat_chunk
 from ....state import state
 from ....storage.cache import cache
 from ....storage.diagnostics import log_error_request
@@ -24,29 +25,6 @@ from ...common.handler import PathHandler, PreparedRequest, RequestContext
 from ...common.keepalive import KEEPALIVE, iter_lines_with_keepalive
 from ..chat_via_responses.bridge import _normalize_stream_tool_calls
 from ..messages_via_chat.bridge import reconstruct_openai_response_from_chunks
-
-
-def _is_empty_gemini_chat_chunk(chunk: Dict) -> bool:
-    """Whether a chunk contains only role/usage metadata, with no model output."""
-    if not isinstance(chunk, dict) or chunk.get("error"):
-        return False
-    choices = chunk.get("choices")
-    if not isinstance(choices, list):
-        return False
-    for choice in choices:
-        if not isinstance(choice, dict) or choice.get("finish_reason"):
-            return False
-        if any(value for key, value in choice.items() if key not in ("index", "delta", "finish_reason")):
-            return False
-        delta = choice.get("delta")
-        if delta is not None and not isinstance(delta, dict):
-            return False
-        delta = delta or {}
-        if any(value for key, value in delta.items() if key != "role"):
-            return False
-        if delta.get("role") not in (None, "assistant"):
-            return False
-    return True
 
 
 def _encode_compact_json(payload: Dict) -> bytes:
@@ -335,6 +313,7 @@ def stream_chat_completions(
 
                 pending_chunks = []
                 buffering = is_gemini and response.status_code < 400
+                saw_real_output = False
                 saw_usage = False
                 saw_done = False
                 malformed_data = False
@@ -366,9 +345,13 @@ def stream_chat_completions(
                         total_cache_read_input_tokens = chunk["usage"].get("prompt_tokens_details", {}).get("cached_tokens", 0)
                         total_input_tokens = chunk["usage"].get("prompt_tokens", 0) - total_cache_read_input_tokens
 
+                    is_empty_chunk = is_gemini and _is_empty_gemini_chat_chunk(chunk)
+                    if not is_empty_chunk:
+                        saw_real_output = True
+
                     if buffering:
                         pending_chunks.append(chunk)
-                        if _is_empty_gemini_chat_chunk(chunk) and len(pending_chunks) < 16:
+                        if is_empty_chunk and len(pending_chunks) < 16:
                             continue
                         buffering = False
                         chunks_to_send = pending_chunks
@@ -382,8 +365,8 @@ def stream_chat_completions(
                             cache.update_request_state(request_id, cache.STATE_RECEIVING)
                         yield f"data: {json.dumps(outgoing)}\n\n"
 
-                empty_finished_stream = buffering and saw_usage and saw_done and not malformed_data
-                if empty_finished_stream and attempt < max_empty_retries:
+                empty_finished_stream = is_gemini and not saw_real_output and saw_usage and saw_done and not malformed_data
+                if empty_finished_stream and buffering and attempt < max_empty_retries:
                     failed_input_tokens += total_input_tokens
                     failed_output_tokens += total_output_tokens
                     failed_cache_read_tokens += total_cache_read_input_tokens
@@ -391,12 +374,13 @@ def stream_chat_completions(
                 if empty_finished_stream:
                     error_occurred = True
                     status_code = 502
-                    response_chunks = [{"error": {
+                    error_chunk = {"error": {
                         "message": "Upstream Gemini stream ended without output or a finish reason.",
                         "type": "upstream_error",
                         "code": "empty_stream",
-                    }}]
-                    yield f"data: {json.dumps(response_chunks[0])}\n\n"
+                    }}
+                    response_chunks.append(error_chunk)
+                    yield f"data: {json.dumps(error_chunk)}\n\n"
                     break
                 for outgoing in pending_chunks:
                     response_chunks.append(outgoing)

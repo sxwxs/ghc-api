@@ -5,6 +5,7 @@
 - Orphaned ``tool_result`` cleanup: drop tool results whose ``tool_use`` is gone.
 """
 
+import json
 from typing import Any, Dict, List
 
 import requests
@@ -161,7 +162,7 @@ def extract_orphaned_tool_use_ids(error_response: str) -> List[str]:
         end_idx = start_idx
         while end_idx < len(error_response):
             char = error_response[end_idx]
-            if char in ".  \"\\'\\n":
+            if char in ". \"'\\\n":
                 break
             end_idx += 1
         tool_id = error_response[start_idx:end_idx].strip()
@@ -245,3 +246,57 @@ def is_orphaned_tool_result_error(status_code: int, response_text: str) -> bool:
     if status_code != 400:
         return False
     return "tool_use_id" in response_text and "tool_result" in response_text
+
+
+def is_invalid_tool_call_format_error(status_code: int, response_text: str) -> bool:
+    """Return True if the upstream returned HTTP 400 invalid_tool_call_format."""
+    if status_code != 400 or not response_text:
+        return False
+    try:
+        parsed = json.loads(response_text)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    error = parsed.get("error")
+    if isinstance(error, dict) and error.get("code") == "invalid_tool_call_format":
+        return True
+    return parsed.get("code") == "invalid_tool_call_format"
+
+
+def find_orphaned_tool_use_ids(messages: List[Dict]) -> List[str]:
+    """Return orphaned tool_result tool_use_ids that have no earlier assistant tool_use."""
+    if not isinstance(messages, list):
+        return []
+
+    seen_tool_use_ids = set()
+    orphaned_ids: List[str] = []
+    orphaned_set = set()
+
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        if role == "assistant":
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    tool_id = block.get("id")
+                    if isinstance(tool_id, str) and tool_id:
+                        seen_tool_use_ids.add(tool_id)
+        elif role == "user":
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    tool_use_id = block.get("tool_use_id")
+                    if (
+                        isinstance(tool_use_id, str)
+                        and tool_use_id
+                        and tool_use_id not in seen_tool_use_ids
+                        and tool_use_id not in orphaned_set
+                    ):
+                        orphaned_set.add(tool_use_id)
+                        orphaned_ids.append(tool_use_id)
+
+    return orphaned_ids
