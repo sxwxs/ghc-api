@@ -492,3 +492,70 @@ def test_mid_conversation_system_messages_apply_remove_filter(monkeypatch):
         },
     ]
 
+
+def test_mid_conversation_system_reminder_boundary_cases():
+    boundary_messages = [
+        {"role": "user", "content": "start"},
+        # Single canonical block with outer whitespace is not double-wrapped
+        {"role": "system", "content": "  <system-reminder>\nCanonical\n</system-reminder>  "},
+        # Mixed [wrapped, bare] block list gets an outer wrapper so Bare B is not exposed
+        {
+            "role": "system",
+            "content": [
+                {"type": "text", "text": "<system-reminder>A</system-reminder>"},
+                {"type": "text", "text": "Bare B"},
+            ],
+        },
+        # Multi-block string with bare middle text gets an outer wrapper
+        {
+            "role": "system",
+            "content": "<system-reminder>A</system-reminder>\nbare middle\n<system-reminder>B</system-reminder>",
+        },
+        # Prose containing a literal <system-reminder> tag is wrapped once without splitting
+        {
+            "role": "system",
+            "content": "Literal tag <system-reminder>demo</system-reminder> inside prose.",
+        },
+    ]
+
+    gemini = translate_anthropic_to_openai(
+        {"model": "gemini-4-neon", "max_tokens": 64, "messages": boundary_messages}
+    )
+    assert gemini["messages"] == [
+        {"role": "user", "content": "start"},
+        {"role": "user", "content": "  <system-reminder>\nCanonical\n</system-reminder>  "},
+        {
+            "role": "user",
+            "content": "<system-reminder>\n<system-reminder>A</system-reminder>\n\nBare B\n</system-reminder>",
+        },
+        {
+            "role": "user",
+            "content": (
+                "<system-reminder>\n"
+                "<system-reminder>A</system-reminder>\nbare middle\n<system-reminder>B</system-reminder>\n"
+                "</system-reminder>"
+            ),
+        },
+        {
+            "role": "user",
+            "content": "<system-reminder>\nLiteral tag <system-reminder>demo</system-reminder> inside prose.\n</system-reminder>",
+        },
+    ]
+
+    non_gemini = translate_anthropic_to_openai(
+        {"model": "gpt-4.1", "max_tokens": 64, "messages": boundary_messages}
+    )
+    assert non_gemini["messages"] == [
+        {"role": "user", "content": "start"},
+        {"role": "system", "content": "  <system-reminder>\nCanonical\n</system-reminder>  "},
+        {"role": "system", "content": "<system-reminder>A</system-reminder>\n\nBare B"},
+        {
+            "role": "system",
+            "content": "<system-reminder>A</system-reminder>\nbare middle\n<system-reminder>B</system-reminder>",
+        },
+        {
+            "role": "system",
+            "content": "Literal tag <system-reminder>demo</system-reminder> inside prose.",
+        },
+    ]
+

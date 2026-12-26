@@ -51,10 +51,14 @@ def apply_tool_result_suffix_filter(content: str) -> str:
 
 
 def _wrap_system_reminder(text: str) -> str:
-    """Wrap mid-conversation system text in <system-reminder> tags unless already wrapped."""
-    if text.lstrip().startswith("<system-reminder>"):
-        return text
-    return f"<system-reminder>\n{text}\n</system-reminder>"
+    """Wrap mid-conversation system text in <system-reminder> tags unless already wrapped as a single outer block."""
+    open_tag, close_tag = "<system-reminder>", "</system-reminder>"
+    stripped = text.strip()
+    if stripped.startswith(open_tag) and stripped.endswith(close_tag):
+        inner = stripped[len(open_tag):-len(close_tag)]
+        if open_tag not in inner and close_tag not in inner:
+            return text
+    return f"{open_tag}\n{text}\n{close_tag}"
 
 
 def translate_anthropic_to_openai(payload: Dict) -> Dict:
