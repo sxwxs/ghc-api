@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict, Generator, Optional, Tuple
+from typing import Any, Dict, Generator, List, Optional, Tuple
 
 import requests
 from flask import Response, jsonify, stream_with_context
@@ -25,7 +25,12 @@ from ....copilot.chat_conventions import (
 )
 from ....state import state
 from ....storage.cache import cache
-from ....storage.diagnostics import log_connection_retry, log_error_request, log_tool_result_cleanup
+from ....storage.diagnostics import (
+    log_connection_retry,
+    log_error_request,
+    log_tool_result_cleanup,
+    log_upstream_error,
+)
 from ...common import messages_recovery as web_search_fallback
 from ...common.handler import PathHandler, PreparedRequest, RequestContext
 from ...common.keepalive import (
@@ -36,6 +41,8 @@ from ...common.keepalive import (
 )
 from ...common.messages_recovery import (
     extract_orphaned_tool_use_ids,
+    find_orphaned_tool_use_ids,
+    is_invalid_tool_call_format_error,
     is_orphaned_tool_result_error,
     remove_orphaned_tool_results,
 )
@@ -153,6 +160,35 @@ def _post_translated_chat(headers: Dict, body: bytes, stream: bool):
     )
 
 
+def _find_recoverable_orphaned_ids(
+    status_code: int,
+    response_text: str,
+    messages: Any,
+) -> List[str]:
+    if is_orphaned_tool_result_error(status_code, response_text):
+        return extract_orphaned_tool_use_ids(response_text)
+    if is_invalid_tool_call_format_error(status_code, response_text):
+        return find_orphaned_tool_use_ids(messages or [])
+    return []
+
+
+def _extract_safe_error_code(parsed_error: Any) -> Optional[str]:
+    if not isinstance(parsed_error, dict):
+        return None
+    inner = parsed_error.get("error")
+    raw_code = inner.get("code") if isinstance(inner, dict) else None
+    if raw_code is None:
+        raw_code = parsed_error.get("code")
+    if (
+        isinstance(raw_code, str)
+        and 0 < len(raw_code) <= 64
+        and raw_code.isascii()
+        and all(32 < ord(ch) < 127 for ch in raw_code)
+    ):
+        return raw_code
+    return None
+
+
 def _parse_response_body(response: requests.Response):
     try:
         return response.json()
@@ -264,9 +300,13 @@ class MessagesViaChatHandler(PathHandler):
             response.close()
             return self._build_prepared(ctx, next_payload)
 
-        if is_orphaned_tool_result_error(response.status_code, response.text):
-            orphaned_ids = extract_orphaned_tool_use_ids(response.text)
-            if orphaned_ids:
+        orphaned_ids = _find_recoverable_orphaned_ids(
+            response.status_code, response.text, current_payload.get("messages", [])
+        )
+        if orphaned_ids:
+            original_messages = current_payload.get("messages", [])
+            cleaned_messages = remove_orphaned_tool_results(original_messages, orphaned_ids)
+            if cleaned_messages != original_messages:
                 print(f"[Anthropic API] Attempt {attempt + 1}: Found orphaned tool_result IDs: {orphaned_ids}")
                 cleanup = ctx.extra.get("cleanup_log_entry")
                 if cleanup is None:
@@ -275,14 +315,12 @@ class MessagesViaChatHandler(PathHandler):
                         "original_request": ctx.payload,
                         "error_response": response.text,
                         "error_status_code": response.status_code,
-                        "orphaned_ids": orphaned_ids,
+                        "orphaned_ids": list(orphaned_ids),
                     }
                 else:
                     cleanup["orphaned_ids"].extend(orphaned_ids)
                 cleaned = dict(current_payload)
-                cleaned["messages"] = remove_orphaned_tool_results(
-                    current_payload.get("messages", []), orphaned_ids
-                )
+                cleaned["messages"] = cleaned_messages
                 print("[Anthropic API] Retrying with cleaned messages...")
                 response.close()
                 return self._build_prepared(ctx, cleaned)
@@ -420,11 +458,25 @@ def stream_messages_via_chat(
         response = None
         outgoing_headers = dict(headers)
 
-        def safe_log_error_request(payload: Dict, error_text: str, code: int) -> None:
+        def safe_log_stream_upstream_error(parsed_error: Any, error_type: str, code: int) -> None:
             try:
-                log_error_request("/v1/messages", payload, error_text, code, client_ip)
+                parts = [
+                    f"request_id={request_id}",
+                    f"model={translated_model or original_model}",
+                    f"error_type={error_type}",
+                ]
+                error_code = _extract_safe_error_code(parsed_error)
+                if error_code:
+                    parts.append(f"error_code={error_code}")
+                log_upstream_error(
+                    operation="stream_messages_via_chat",
+                    endpoint="/v1/messages",
+                    status_code=code,
+                    response_body="",
+                    error=" ".join(parts),
+                )
             except Exception as exc:
-                print(f"[Stream Anthropic] Failed to write error log for request {request_id}: {exc}")
+                print(f"[Stream Anthropic] Failed to write upstream error log for request {request_id}: {exc}")
 
         def send_with_connection_retries(body_bytes: bytes) -> Generator[str, None, requests.Response]:
             nonlocal pending_response
@@ -444,14 +496,21 @@ def stream_messages_via_chat(
                         request_id, "/v1/messages (translated)", conn_attempt, connection_retries, exc
                     )
                     if conn_attempt < connection_retries:
-                        upstream.ensure_copilot_token()
-                        if state.copilot_token:
-                            outgoing_headers["Authorization"] = f"Bearer {state.copilot_token}"
                         print(
                             f"[Stream Anthropic] Connection error (attempt {conn_attempt + 1}/{connection_retries + 1}) "
                             f"for request {request_id}: {type(exc).__name__}: {exc}"
                         )
-                        time.sleep(min(2 ** conn_attempt, 8))
+                        backoff = min(2 ** conn_attempt, 8)
+
+                        def _prepare_retry(delay: float = backoff) -> None:
+                            upstream.ensure_copilot_token()
+                            time.sleep(delay)
+
+                        pending_response = BackgroundResult(_prepare_retry, label="messages_translated_retry")
+                        yield from _wait_anthropic_response_with_ping(pending_response)
+                        pending_response = None
+                        if state.copilot_token:
+                            outgoing_headers["Authorization"] = f"Bearer {state.copilot_token}"
                         continue
                     raise
 
@@ -473,7 +532,6 @@ def stream_messages_via_chat(
                     break
 
                 response_text = yield from read_error_text(response)
-                safe_log_error_request(current_anthropic_payload, response_text, status_code)
 
                 if recovery_attempt >= MessagesViaChatHandler.max_recovery_attempts:
                     break
@@ -488,25 +546,27 @@ def stream_messages_via_chat(
                     next_payload = web_search_fallback.apply_web_search_fallback(
                         current_anthropic_payload, state.web_search_proxy_endpoint
                     )
-                elif is_orphaned_tool_result_error(status_code, response_text):
-                    orphaned_ids = extract_orphaned_tool_use_ids(response_text)
+                else:
+                    orphaned_ids = _find_recoverable_orphaned_ids(
+                        status_code, response_text, current_anthropic_payload.get("messages", [])
+                    )
                     if orphaned_ids:
-                        print(f"[Stream Anthropic] Attempt {recovery_attempt + 1}: Found orphaned tool_result IDs: {orphaned_ids}")
-                        if cleanup_log_entry is None:
-                            cleanup_log_entry = {
-                                "request_id": request_id,
-                                "original_request": anthropic_payload,
-                                "error_response": response_text,
-                                "error_status_code": status_code,
-                                "orphaned_ids": list(orphaned_ids),
-                            }
-                        else:
-                            cleanup_log_entry["orphaned_ids"].extend(orphaned_ids)
-                        next_payload = dict(current_anthropic_payload)
-                        next_payload["messages"] = remove_orphaned_tool_results(
-                            current_anthropic_payload.get("messages", []), orphaned_ids
-                        )
-                        print("[Stream Anthropic] Retrying with cleaned messages...")
+                        original_messages = current_anthropic_payload.get("messages", [])
+                        cleaned_messages = remove_orphaned_tool_results(original_messages, orphaned_ids)
+                        if cleaned_messages != original_messages:
+                            print(f"[Stream Anthropic] Attempt {recovery_attempt + 1}: Found orphaned tool_result IDs: {orphaned_ids}")
+                            if cleanup_log_entry is None:
+                                cleanup_log_entry = {
+                                    "request_id": request_id,
+                                    "model": translated_model or original_model,
+                                    "error_status_code": status_code,
+                                    "orphaned_ids": list(orphaned_ids),
+                                }
+                            else:
+                                cleanup_log_entry["orphaned_ids"].extend(orphaned_ids)
+                            next_payload = dict(current_anthropic_payload)
+                            next_payload["messages"] = cleaned_messages
+                            print("[Stream Anthropic] Retrying with cleaned messages...")
 
                 if next_payload is None:
                     break
@@ -525,11 +585,6 @@ def stream_messages_via_chat(
                 response = None
 
             if not response.ok:
-                if cleanup_log_entry is not None:
-                    cleanup_log_entry["modified_request"] = current_anthropic_payload
-                    cleanup_log_entry["final_status_code"] = status_code
-                    cleanup_log_entry["final_response"] = response_text
-                    log_tool_result_cleanup(cleanup_log_entry)
                 try:
                     upstream_error_size = len(response_text.encode("utf-8"))
                     upstream_error = _parse_response_body(response)
@@ -537,6 +592,20 @@ def stream_messages_via_chat(
                 finally:
                     response.close()
                     response = None
+                final_error_type = (
+                    anthropic_error.get("error", {}).get("type", "api_error")
+                    if isinstance(anthropic_error, dict) and isinstance(anthropic_error.get("error"), dict)
+                    else "api_error"
+                )
+                safe_log_stream_upstream_error(upstream_error, final_error_type, status_code)
+                if cleanup_log_entry is not None:
+                    cleanup_log_entry["orphaned_id_count"] = len(cleanup_log_entry["orphaned_ids"])
+                    cleanup_log_entry["final_status_code"] = status_code
+                    cleanup_log_entry["final_error_type"] = final_error_type
+                    try:
+                        log_tool_result_cleanup(cleanup_log_entry)
+                    except Exception as exc:
+                        print(f"[Stream Anthropic] Failed to write tool cleanup log for request {request_id}: {exc}")
                 yield _anthropic_error_event(anthropic_error, status_code)
             else:
                 is_gemini = translated_model.lower().startswith("gemini-")
@@ -551,7 +620,6 @@ def stream_messages_via_chat(
                         status_code = response.status_code
                         if not response.ok:
                             response_text = yield from read_error_text(response)
-                            safe_log_error_request(current_anthropic_payload, response_text, status_code)
                             try:
                                 upstream_error_size = len(response_text.encode("utf-8"))
                                 upstream_error = _parse_response_body(response)
@@ -559,11 +627,18 @@ def stream_messages_via_chat(
                             finally:
                                 response.close()
                                 response = None
+                            final_error_type = (
+                                anthropic_error.get("error", {}).get("type", "api_error")
+                                if isinstance(anthropic_error, dict) and isinstance(anthropic_error.get("error"), dict)
+                                else "api_error"
+                            )
+                            safe_log_stream_upstream_error(upstream_error, final_error_type, status_code)
                             yield _anthropic_error_event(anthropic_error, status_code)
                             break
 
                     pending_chunks = []
                     buffering = is_gemini
+                    saw_real_output = False
                     saw_usage = False
                     saw_done = False
                     malformed_data = False
@@ -592,6 +667,7 @@ def stream_messages_via_chat(
                                 continue
 
                             if isinstance(chunk, dict) and chunk.get("error"):
+                                error_occurred = True
                                 status_code = 502
                                 upstream_error = chunk
                                 upstream_error_size = len(data.encode("utf-8"))
@@ -606,9 +682,13 @@ def stream_messages_via_chat(
                                 total_cache_read_input_tokens = (chunk["usage"].get("prompt_tokens_details") or {}).get("cached_tokens", 0)
                                 total_input_tokens = chunk["usage"].get("prompt_tokens", 0) - total_cache_read_input_tokens
 
+                            is_empty_chunk = is_gemini and is_empty_gemini_chat_chunk(chunk)
+                            if not is_empty_chunk:
+                                saw_real_output = True
+
                             if buffering:
                                 pending_chunks.append(chunk)
-                                if is_empty_gemini_chat_chunk(chunk) and len(pending_chunks) < 16:
+                                if is_empty_chunk and len(pending_chunks) < 16:
                                     continue
                                 buffering = False
                                 chunks_to_send = pending_chunks
@@ -631,8 +711,8 @@ def stream_messages_via_chat(
                     if sse_error:
                         break
 
-                    empty_finished_stream = buffering and saw_usage and saw_done and not malformed_data
-                    if empty_finished_stream and empty_attempt < max_empty_retries:
+                    empty_finished_stream = is_gemini and not saw_real_output and saw_usage and saw_done and not malformed_data
+                    if empty_finished_stream and buffering and empty_attempt < max_empty_retries:
                         print(
                             f"[Stream Anthropic] Empty Gemini stream for request {request_id}, "
                             f"retrying ({empty_attempt + 1}/{max_empty_retries})..."
@@ -642,7 +722,10 @@ def stream_messages_via_chat(
                         failed_cache_read_tokens += total_cache_read_input_tokens
                         continue
                     if empty_finished_stream:
-                        print(f"[Stream Anthropic] Empty Gemini stream exhausted retries for request {request_id}")
+                        if not buffering:
+                            print(f"[Stream Anthropic] Empty Gemini stream after buffer flush for request {request_id}")
+                        else:
+                            print(f"[Stream Anthropic] Empty Gemini stream exhausted retries for request {request_id}")
                         error_occurred = True
                         status_code = 502
                         anthropic_error = {
