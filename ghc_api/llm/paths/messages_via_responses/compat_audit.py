@@ -1066,7 +1066,7 @@ def _audit_messages(value: Any, collector: _WarningCollector) -> None:
         _unknown_fields(message, {"role", "content", "metadata"}, path, collector, "message.unknown_field")
         role = message.get("role", _MISSING)
         if _check_type(role, ("string",), _join_path(path, "role"), collector):
-            _check_enum(role, ("user", "assistant"), _join_path(path, "role"), collector)
+            _check_enum(role, ("user", "assistant", "system"), _join_path(path, "role"), collector)
         content = message.get("content", _MISSING)
         content_path = _join_path(path, "content")
         if not _check_type(content, ("string", "array"), content_path, collector):

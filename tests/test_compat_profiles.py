@@ -243,6 +243,27 @@ class ClaudeCompatibilityProfileTests(unittest.TestCase):
             [],
         )
 
+    def test_mid_conversation_system_role_is_accepted_without_warning(self):
+        headers = known_headers()
+        headers["Anthropic-Beta"] += (
+            ",effort-2025-11-24,mid-conversation-system-2026-04-07"
+        )
+        payload = known_payload()
+        payload["messages"] = list(payload["messages"]) + [
+            {"role": "system", "content": "SessionStart hook output"},
+        ]
+        self.assertEqual(
+            audit_anthropic_request(headers, payload).warnings,
+            [],
+        )
+
+        bad_payload = known_payload()
+        bad_payload["messages"] = list(bad_payload["messages"]) + [
+            {"role": "unknown_role", "content": "bad"},
+        ]
+        codes = {item["code"] for item in audit_anthropic_request(headers, bad_payload).warnings}
+        self.assertIn("request.unknown_enum", codes)
+
     def test_flask_headers_are_accepted(self):
         app = Flask(__name__)
         with app.test_request_context("/", headers=known_headers()):

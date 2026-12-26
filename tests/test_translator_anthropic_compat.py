@@ -305,3 +305,257 @@ def test_vision_detection_handles_nested_tool_result_and_documents():
     ]
     assert _anthropic_messages_have_vision(msgs_doc, include_document=False) is False
     assert _anthropic_messages_have_vision(msgs_doc, include_document=True) is True
+
+
+def test_mid_conversation_system_and_developer_messages_preserved_for_non_gemini():
+    payload = {
+        "model": "gpt-4.1",
+        "max_tokens": 128,
+        "system": "Top-level system prompt.",
+        "messages": [
+            {"role": "user", "content": "start"},
+            {"role": "system", "content": "SessionStart hook output"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "call_1", "name": "Read", "input": {"file_path": "a.py"}}
+                ],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "call_1", "content": "ok"}],
+            },
+            {"role": "system", "content": "[SYSTEM NOTIFICATION] Subagent finished"},
+            {"role": "system", "content": [{"type": "text", "text": "Part A"}, {"type": "text", "text": "Part B"}]},
+            {"role": "developer", "content": "Developer guidance"},
+            {
+                "role": "system",
+                "content": [
+                    {"type": "text", "text": "With image"},
+                    {"type": "image", "source": {"type": "url", "url": "https://example.com/non-gemini.png"}},
+                ],
+            },
+            {"role": "system", "content": ""},
+            {"role": "system", "content": "   "},
+            {"role": "system", "content": []},
+            {"role": "system", "content": [{"type": "text", "text": ""}, {"type": "text", "text": "  "}]},
+        ],
+    }
+
+    translated = translate_anthropic_to_openai(payload)
+    assert translated["messages"] == [
+        {"role": "system", "content": "Top-level system prompt."},
+        {"role": "user", "content": "start"},
+        {"role": "system", "content": "SessionStart hook output"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "Read", "arguments": '{"file_path": "a.py"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        {"role": "system", "content": "[SYSTEM NOTIFICATION] Subagent finished"},
+        {"role": "system", "content": "Part A\n\nPart B"},
+        {"role": "system", "content": "Developer guidance"},
+        {
+            "role": "system",
+            "content": [
+                {"type": "text", "text": "With image"},
+                {"type": "image_url", "image_url": {"url": "https://example.com/non-gemini.png"}},
+            ],
+        },
+    ]
+
+
+def test_mid_conversation_system_and_developer_messages_wrapped_as_user_for_gemini():
+    payload = {
+        "model": "gemini-4-neon",
+        "max_tokens": 128,
+        "system": "Top-level system prompt.",
+        "messages": [
+            {"role": "user", "content": "start"},
+            {"role": "system", "content": "SessionStart hook output"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "call_1", "name": "Read", "input": {"file_path": "a.py"}}
+                ],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "call_1", "content": "ok"}],
+            },
+            {"role": "system", "content": "[SYSTEM NOTIFICATION] Subagent finished"},
+            {"role": "system", "content": [{"type": "text", "text": "Part A"}, {"type": "text", "text": "Part B"}]},
+            {"role": "developer", "content": "Developer guidance"},
+            {"role": "system", "content": "<system-reminder>\nAlready wrapped\n</system-reminder>"},
+            {"role": "system", "content": "  <system-reminder>Leading space</system-reminder>"},
+            {
+                "role": "system",
+                "content": [
+                    {"type": "text", "text": "See image"},
+                    {"type": "text", "text": "<system-reminder>\nKeep once\n</system-reminder>"},
+                    {"type": "text", "text": "   "},
+                    {"type": "image", "source": {"type": "url", "url": "https://example.com/gemini.png"}},
+                ],
+            },
+            {"role": "system", "content": ""},
+            {"role": "system", "content": "   "},
+            {"role": "system", "content": []},
+            {"role": "system", "content": [{"type": "text", "text": ""}, {"type": "text", "text": "  "}]},
+        ],
+    }
+
+    translated = translate_anthropic_to_openai(payload)
+    assert translated["messages"] == [
+        {"role": "system", "content": "Top-level system prompt."},
+        {"role": "user", "content": "start"},
+        {"role": "user", "content": "<system-reminder>\nSessionStart hook output\n</system-reminder>"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "Read", "arguments": '{"file_path": "a.py"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        {"role": "user", "content": "<system-reminder>\n[SYSTEM NOTIFICATION] Subagent finished\n</system-reminder>"},
+        {"role": "user", "content": "<system-reminder>\nPart A\n\nPart B\n</system-reminder>"},
+        {"role": "user", "content": "<system-reminder>\nDeveloper guidance\n</system-reminder>"},
+        {"role": "user", "content": "<system-reminder>\nAlready wrapped\n</system-reminder>"},
+        {"role": "user", "content": "  <system-reminder>Leading space</system-reminder>"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "<system-reminder>\nSee image\n</system-reminder>"},
+                {"type": "text", "text": "<system-reminder>\nKeep once\n</system-reminder>"},
+                {"type": "image_url", "image_url": {"url": "https://example.com/gemini.png"}},
+            ],
+        },
+    ]
+
+
+def test_mid_conversation_system_messages_apply_remove_filter(monkeypatch):
+    from ghc_api.state import state
+
+    monkeypatch.setattr(state, "system_prompt_remove", ["[REMOVE]"])
+    base_messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "system", "content": "keep [REMOVE] this"},
+        {"role": "system", "content": "[REMOVE]"},
+        {"role": "system", "content": "  [REMOVE]  "},
+        {"role": "system", "content": "[REMOVE]<system-reminder>\nkept\n</system-reminder>"},
+        {"role": "system", "content": [{"type": "text", "text": "block [REMOVE] text"}]},
+        {
+            "role": "system",
+            "content": [
+                {"type": "text", "text": "[REMOVE]"},
+                {"type": "image", "source": {"type": "url", "url": "https://example.com/s.png"}},
+            ],
+        },
+    ]
+
+    gemini_translated = translate_anthropic_to_openai(
+        {"model": "gemini-4-neon", "max_tokens": 64, "messages": base_messages}
+    )
+    assert gemini_translated["messages"] == [
+        {"role": "user", "content": "hi"},
+        {"role": "user", "content": "<system-reminder>\nkeep  this\n</system-reminder>"},
+        {"role": "user", "content": "<system-reminder>\nkept\n</system-reminder>"},
+        {"role": "user", "content": "<system-reminder>\nblock  text\n</system-reminder>"},
+        {
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": "https://example.com/s.png"}}],
+        },
+    ]
+
+    non_gemini_translated = translate_anthropic_to_openai(
+        {"model": "gpt-4.1", "max_tokens": 64, "messages": base_messages}
+    )
+    assert non_gemini_translated["messages"] == [
+        {"role": "user", "content": "hi"},
+        {"role": "system", "content": "keep  this"},
+        {"role": "system", "content": "<system-reminder>\nkept\n</system-reminder>"},
+        {"role": "system", "content": "block  text"},
+        {
+            "role": "system",
+            "content": [{"type": "image_url", "image_url": {"url": "https://example.com/s.png"}}],
+        },
+    ]
+
+
+def test_mid_conversation_system_reminder_boundary_cases():
+    boundary_messages = [
+        {"role": "user", "content": "start"},
+        # Single canonical block with outer whitespace is not double-wrapped
+        {"role": "system", "content": "  <system-reminder>\nCanonical\n</system-reminder>  "},
+        # Mixed [wrapped, bare] block list gets an outer wrapper so Bare B is not exposed
+        {
+            "role": "system",
+            "content": [
+                {"type": "text", "text": "<system-reminder>A</system-reminder>"},
+                {"type": "text", "text": "Bare B"},
+            ],
+        },
+        # Multi-block string with bare middle text gets an outer wrapper
+        {
+            "role": "system",
+            "content": "<system-reminder>A</system-reminder>\nbare middle\n<system-reminder>B</system-reminder>",
+        },
+        # Prose containing a literal <system-reminder> tag is wrapped once without splitting
+        {
+            "role": "system",
+            "content": "Literal tag <system-reminder>demo</system-reminder> inside prose.",
+        },
+    ]
+
+    gemini = translate_anthropic_to_openai(
+        {"model": "gemini-4-neon", "max_tokens": 64, "messages": boundary_messages}
+    )
+    assert gemini["messages"] == [
+        {"role": "user", "content": "start"},
+        {"role": "user", "content": "  <system-reminder>\nCanonical\n</system-reminder>  "},
+        {
+            "role": "user",
+            "content": "<system-reminder>\n<system-reminder>A</system-reminder>\n\nBare B\n</system-reminder>",
+        },
+        {
+            "role": "user",
+            "content": (
+                "<system-reminder>\n"
+                "<system-reminder>A</system-reminder>\nbare middle\n<system-reminder>B</system-reminder>\n"
+                "</system-reminder>"
+            ),
+        },
+        {
+            "role": "user",
+            "content": "<system-reminder>\nLiteral tag <system-reminder>demo</system-reminder> inside prose.\n</system-reminder>",
+        },
+    ]
+
+    non_gemini = translate_anthropic_to_openai(
+        {"model": "gpt-4.1", "max_tokens": 64, "messages": boundary_messages}
+    )
+    assert non_gemini["messages"] == [
+        {"role": "user", "content": "start"},
+        {"role": "system", "content": "  <system-reminder>\nCanonical\n</system-reminder>  "},
+        {"role": "system", "content": "<system-reminder>A</system-reminder>\n\nBare B"},
+        {
+            "role": "system",
+            "content": "<system-reminder>A</system-reminder>\nbare middle\n<system-reminder>B</system-reminder>",
+        },
+        {
+            "role": "system",
+            "content": "Literal tag <system-reminder>demo</system-reminder> inside prose.",
+        },
+    ]
+
